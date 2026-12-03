@@ -1,7 +1,7 @@
 {
   "name": "letterboxd_upgrade",
   "main": "expo-router/entry",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "dependencies": {
     "@expo/vector-icons": "^15.1.1",
     "@material/material-color-utilities": "^0.3.0",

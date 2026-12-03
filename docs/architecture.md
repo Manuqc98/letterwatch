@@ -24,7 +24,8 @@
 * **Almacenamiento Local:**
   * **AsyncStorage** (`@react-native-async-storage/async-storage@2.2.0`, persistencia de credenciales de usuario, selección de plataformas y caché de películas)
 * **Build y Distribución:**
-  * **Expo Application Services (EAS Build)** (`eas.json`) para compilación de APKs/AABs en la nube, y scripts locales `android:release` / `android:install` en `package.json`.
+  * **GitHub Actions (Gradle):** [.github/workflows/build-android.yml](file:///home/manuqc98/reposPersonales/letterwatch/.github/workflows/build-android.yml) compila y publica automáticamente el APK de Android (`LetterWatch-<tag>.apk`) como artefacto y en GitHub Releases cuando se sube un tag `v*` sobre `main`.
+  * **Expo Application Services (EAS Build)** (`eas.json`) y scripts locales `android:release` / `android:install` en `package.json`.
 
 ---
 
