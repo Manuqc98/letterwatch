@@ -6,15 +6,11 @@
 
 **LetterWatch** is a mobile app that solves a very common problem for **Letterboxd** users: a huge Watchlist and no idea which streaming service includes each film.
 
-<!--
 ## 📸 Screenshots
 
-Save the captures in docs/screenshots/ (portrait PNG, about 1080 px wide) and remove this comment:
-
-| Onboarding | Feed | Settings |
-| :---: | :---: | :---: |
-| <img src="docs/screenshots/onboarding.png" width="250" alt="Onboarding: Letterboxd username and streaming services" /> | <img src="docs/screenshots/feed.png" width="250" alt="Feed: posters of the films available on your services" /> | <img src="docs/screenshots/settings.png" width="250" alt="Settings: toggle the services you pay for" /> |
--->
+| Feed (Ready to watch) | Settings (Language, region & platforms) |
+| :---: | :---: |
+| <img src="docs/screenshots/feed.jpg" width="260" alt="Feed: movie posters available on your streaming services with sorting and filters" /> | <img src="docs/screenshots/settings.jpg" width="260" alt="Settings: Letterboxd account, TMDB key, language, European region and streaming platforms" /> |
 
 ## 💡 The problem
 
@@ -25,9 +21,10 @@ Letterboxd users add hundreds of films to their Watchlist. But when the evening 
 LetterWatch automates the process:
 
 1. **Letterboxd connection:** the app scrapes the public Watchlist of the given user (Letterboxd has no open public API).
-2. **Data cross-referencing (TMDB):** for each film in the Watchlist, it queries the _The Movie Database (TMDB)_ API (which includes JustWatch data) to find which services offer it in Spain (`ES`).
+2. **Data cross-referencing (TMDB & JustWatch):** for each film in the Watchlist, it queries the _The Movie Database (TMDB)_ API and JustWatch to find which services offer it in the selected European region (21 countries supported, Spain `ES` by default), plus recent arrivals and upcoming departures.
 3. **Smart filtering:** it stores **all** the "flatrate" services for each film (included in the subscription, not rentals), and filters the list at render time by the services the user says they have. That is why changing services in Settings takes effect instantly, without re-scanning.
 4. **Local storage (cache):** results are saved on the phone (`AsyncStorage`), so the user doesn't wait for the whole list to be processed every time the app opens; when the data is older than 7 days, the app suggests refreshing it. Scanning is also incremental: films already matched on TMDB are not looked up again.
+5. **Multi-language UI:** available in Spanish, English, French, German and Russian.
 
 ## 📱 User flow
 
@@ -36,19 +33,19 @@ LetterWatch automates the process:
 - **Refresh:** catalogs change, so the user can tap a button to re-scan the list and update the data.
 - **Settings:** if the user cancels Netflix and subscribes to Filmin, they can change it in Settings: each switch is saved automatically and the filter applies immediately.
 
-## 📺 Supported services
+## 📺 Supported services & regions
 
-Netflix, Amazon Prime Video, Disney+, HBO Max, SkyShowtime, Movistar Plus+, Apple TV, Filmin and YouTube (Spain region). Adding more is trivial: just add an entry with its TMDB ID in `src/constants/platforms.ts`.
+Supports **21 European countries** (`ES`, `GB`, `FR`, `DE`, `IT`, `PT`, `NL`, `BE`, `AT`, `CH`, `IE`, `SE`, `NO`, `DK`, `FI`, `PL`, `CZ`, `GR`, `RO`, `HU`, `RU`) and major pan-European & local platforms including Netflix, Amazon Prime Video, Disney+, HBO Max, Apple TV, Paramount+, SkyShowtime, MUBI, Movistar Plus+, Filmin, Canal+, NOW, Sky Go, WOW, BBC iPlayer, ITVX, Channel 4, Okko, Amediateka and YouTube. Adding more is trivial in `src/constants/platforms.ts`.
 
 ## 🛠️ Tech stack
 
 - **Frontend:** React Native + Expo SDK 54 (Expo Router).
 - **UI:** `react-native-paper` (Material 3) with a light/dark theme generated from a seed color (`@material/material-color-utilities`, Letterboxd orange seed in `src/constants/theme.ts`).
-- **Scraping:** `axios` (HTTP requests) + `cheerio` (HTML parsing).
-- **External API:** TMDB API (The Movie Database).
+- **Scraping:** `axios` (HTTP requests) + custom lightweight HTML parser (`src/services/letterboxd.ts`).
+- **External APIs:** TMDB API (The Movie Database) & JustWatch GraphQL.
 - **Storage:** `@react-native-async-storage/async-storage`.
 - **Icon:** _movie-check_ glyph from [Material Design Icons](https://pictogrammers.com/library/mdi/) (Apache 2.0).
-- **CI:** GitHub Actions runs the TypeScript type check and ESLint on every push and pull request ([`ci.yml`](.github/workflows/ci.yml)).
+- **CI / Releases:** GitHub Actions runs TypeScript & ESLint checks ([`ci.yml`](.github/workflows/ci.yml)) and builds downloadable Android APKs with Gradle on every `v*` tag pushed to `main` ([`build-android.yml`](.github/workflows/build-android.yml)).
 
 ## 🚀 Running it
 
@@ -96,7 +93,7 @@ Every future code change means repeating step 2 and installing the new APK.
 
 - Scraping depends on Letterboxd's HTML: if their markup changes, the selectors in `src/services/letterboxd.ts` must be updated.
 - At most 10 pages of the watchlist are analyzed (280 films). If your list is longer, the app warns you that it was truncated.
-- The streaming region is fixed to Spain (`ES`) in `src/services/tmdb.ts`.
+- The streaming region selector currently covers 21 European countries (regions outside Europe are not included yet).
 - Each user uses their own TMDB API key, stored locally on the device. The one in `.env` (prefix `EXPO_PUBLIC_`) is bundled if it is defined at build time: use it only for development and never commit your `.env` to any repository (it is already in `.gitignore`).
 
 ## License
