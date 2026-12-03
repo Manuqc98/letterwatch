@@ -1,78 +1,104 @@
 # LetterWatch (Letterboxd Upgrade) 🍿
 
-**LetterWatch** es una aplicación móvil que resuelve un problema muy común para los usuarios de **Letterboxd**: tener una Watchlist enorme y no saber en qué plataforma de streaming vienen incluidas cada película.
+**English** | [Español](README.es.md)
 
-## 💡 El Problema
+[![CI](https://github.com/Manuqc98/letterwatch/actions/workflows/ci.yml/badge.svg)](https://github.com/Manuqc98/letterwatch/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Los usuarios de Letterboxd añaden cientos de películas a su "Watchlist" (Lista de seguimiento). Sin embargo, cuando llega la noche y quieren ver algo, el filtrado que te ofrece letterboxd por plataforma no funciona correctamente y en ocasiones son de alquiler.
+**LetterWatch** is a mobile app that solves a very common problem for **Letterboxd** users: a huge Watchlist and no idea which streaming service includes each film.
 
-## 🎯 La Solución a Alto Nivel (Qué hace la App)
+<!--
+## 📸 Screenshots
 
-LetterWatch automatiza este proceso:
+Save the captures in docs/screenshots/ (portrait PNG, about 1080 px wide) and remove this comment:
 
-1. **Conexión con Letterboxd:** La app hace "scraping" de la Watchlist pública del usuario introducido (Letterboxd no tiene API pública abierta).
-2. **Cruce de Datos (TMDB):** Por cada película de la Watchlist, se consulta la API de _The Movie Database (TMDB)_ (que incluye datos de JustWatch) para saber en qué plataformas está disponible en España (`ES`).
-3. **Filtrado Inteligente:** Se guardan **todas** las plataformas "Flatrate" (incluidas gratis con la suscripción, sin alquilar) de cada película, y la app filtra al pintar la lista según las plataformas que el usuario ha marcado que posee. Por eso cambiar de plataformas en Ajustes surte efecto al instante, sin re-escanear.
-4. **Almacenamiento Local (Caché):** Los resultados se guardan en la memoria del teléfono (`AsyncStorage`). El usuario no espera a que se procese toda la lista cada vez que abre la app; cuando los datos tienen más de 7 días, la app sugiere actualizar. Además, el escaneo es incremental: las películas ya identificadas en TMDB no se vuelven a buscar.
+| Onboarding | Feed | Settings |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/onboarding.png" width="250" alt="Onboarding: Letterboxd username and streaming services" /> | <img src="docs/screenshots/feed.png" width="250" alt="Feed: posters of the films available on your services" /> | <img src="docs/screenshots/settings.png" width="250" alt="Settings: toggle the services you pay for" /> |
+-->
 
-## 📱 Flujo del Usuario
+## 💡 The problem
 
-- **Primera vez (Onboarding):** El usuario introduce su nombre de usuario de Letterboxd y activa los "switches" de las plataformas que paga (Ej: Netflix, Movistar Plus+, HBO Max...).
-- **Pantalla Principal (Feed):** El usuario ve una cuadrícula con los pósters de las películas que sí puede ver hoy mismo, con los logos de la(s) plataforma(s) donde están, y unos chips de filtro rápido por género (Comedia, Acción, Romance...; combinables). Tocar un póster abre la ficha de la película en la app de Letterboxd (o en la web si no está instalada).
-- **Actualización:** Como el catálogo cambia, el usuario puede pulsar un botón para volver a escanear su lista y actualizar los datos.
-- **Ajustes:** Si el usuario se da de baja de Netflix y se suscribe a Filmin, puede cambiarlo en los ajustes: cada switch se guarda automáticamente y el filtro se aplica al momento.
+Letterboxd users add hundreds of films to their Watchlist. But when the evening comes and they want to watch something, Letterboxd's filter by streaming service doesn't work reliably, and some of the results are rentals.
 
-## 📺 Plataformas soportadas
+## 🎯 The solution at a glance (what the app does)
 
-Netflix, Amazon Prime Video, Disney+, HBO Max, SkyShowtime, Movistar Plus+, Apple TV, Filmin y YouTube (región España). Añadir más es trivial: basta con añadir una entrada con su ID de TMDB en `src/constants/platforms.ts`.
+LetterWatch automates the process:
 
-## 🛠️ Stack Tecnológico
+1. **Letterboxd connection:** the app scrapes the public Watchlist of the given user (Letterboxd has no open public API).
+2. **Data cross-referencing (TMDB):** for each film in the Watchlist, it queries the _The Movie Database (TMDB)_ API (which includes JustWatch data) to find which services offer it in Spain (`ES`).
+3. **Smart filtering:** it stores **all** the "flatrate" services for each film (included in the subscription, not rentals), and filters the list at render time by the services the user says they have. That is why changing services in Settings takes effect instantly, without re-scanning.
+4. **Local storage (cache):** results are saved on the phone (`AsyncStorage`), so the user doesn't wait for the whole list to be processed every time the app opens; when the data is older than 7 days, the app suggests refreshing it. Scanning is also incremental: films already matched on TMDB are not looked up again.
+
+## 📱 User flow
+
+- **First run (onboarding):** the user enters their Letterboxd username and switches on the services they pay for (e.g. Netflix, Movistar Plus+, HBO Max…).
+- **Main screen (feed):** a grid with the posters of the films the user can watch today, the logos of the service(s) that have them, and quick genre filter chips (Comedy, Action, Romance…, combinable). Tapping a poster opens the film in the Letterboxd app (or on the web if it isn't installed).
+- **Refresh:** catalogs change, so the user can tap a button to re-scan the list and update the data.
+- **Settings:** if the user cancels Netflix and subscribes to Filmin, they can change it in Settings: each switch is saved automatically and the filter applies immediately.
+
+## 📺 Supported services
+
+Netflix, Amazon Prime Video, Disney+, HBO Max, SkyShowtime, Movistar Plus+, Apple TV, Filmin and YouTube (Spain region). Adding more is trivial: just add an entry with its TMDB ID in `src/constants/platforms.ts`.
+
+## 🛠️ Tech stack
 
 - **Frontend:** React Native + Expo SDK 54 (Expo Router).
-- **UI:** `react-native-paper` (Material 3) con tema light/dark generado desde un color semilla (`@material/material-color-utilities`, semilla naranja Letterboxd en `src/constants/theme.ts`).
-- **Scraping:** `axios` (peticiones HTTP) + `cheerio` (parseo de HTML).
-- **API Externa:** TMDB API (The Movie Database).
-- **Almacenamiento:** `@react-native-async-storage/async-storage`.
-- **Icono:** glifo _movie-check_ de [Material Design Icons](https://pictogrammers.com/library/mdi/) (Apache 2.0).
+- **UI:** `react-native-paper` (Material 3) with a light/dark theme generated from a seed color (`@material/material-color-utilities`, Letterboxd orange seed in `src/constants/theme.ts`).
+- **Scraping:** `axios` (HTTP requests) + `cheerio` (HTML parsing).
+- **External API:** TMDB API (The Movie Database).
+- **Storage:** `@react-native-async-storage/async-storage`.
+- **Icon:** _movie-check_ glyph from [Material Design Icons](https://pictogrammers.com/library/mdi/) (Apache 2.0).
+- **CI:** GitHub Actions runs the TypeScript type check and ESLint on every push and pull request ([`ci.yml`](.github/workflows/ci.yml)).
 
-## 🚀 Cómo ejecutar
+## 🚀 Running it
 
-1. Instala las dependencias:
+1. Install the dependencies:
    ```bash
    npm install
    ```
-2. (Opcional) Consigue una API key gratuita de TMDB (https://www.themoviedb.org/settings/api) y crea un fichero `.env` en la raíz para no tener que pegarla en el onboarding mientras desarrollas:
+2. (Optional) Get a free TMDB API key (https://www.themoviedb.org/settings/api) and create a `.env` file at the root so you don't have to paste it into the onboarding while developing:
    ```
-   EXPO_PUBLIC_TMDB_API_KEY=tu_api_key_aqui
+   EXPO_PUBLIC_TMDB_API_KEY=your_api_key_here
    ```
-   Este fallback solo se usa en builds de desarrollo (`__DEV__`); en un APK cada usuario introduce su propia clave en el onboarding.
-3. Arranca el proyecto y ábrelo con Expo Go (o un emulador):
+   This fallback is only used in development builds (`__DEV__`); in an APK each user enters their own key during onboarding.
+3. Start the project and open it with Expo Go (or an emulator):
    ```bash
    npx expo start
    ```
 
-> **Nota:** la app debe probarse en dispositivo o emulador. En el navegador (`expo start --web`) el scraping de Letterboxd falla por CORS.
+> **Note:** the app must be tested on a device or emulator. In the browser (`expo start --web`) Letterboxd scraping fails because of CORS.
 
-## 📲 Instalar como app (Android, sin PC)
+To run the same checks as CI:
 
-Con **EAS Build** (gratis) se compila en la nube un APK que se instala como una app normal:
+```bash
+npx tsc --noEmit
+npx expo lint
+```
 
-1. Crea una cuenta gratis en https://expo.dev e inicia sesión:
+## 📲 Install as an app (Android, no PC)
+
+With **EAS Build** (free) an APK is built in the cloud and installs like any other app:
+
+1. Create a free account at https://expo.dev and log in:
    ```bash
    npx eas-cli login
    ```
-2. Lanza el build (la primera vez pregunta si crear el proyecto y genera el keystore: acepta los valores por defecto):
+2. Start the build (the first time it asks whether to create the project and generates the keystore: accept the defaults):
    ```bash
    npx eas-cli build --platform android --profile preview
    ```
-   No registres `EXPO_PUBLIC_TMDB_API_KEY` como variable de entorno de EAS: la clave quedaría empaquetada en el APK que repartes. Cada usuario introduce la suya en el onboarding (y puede cambiarla en Ajustes).
-3. Cuando termine (~10-20 min en la cola gratuita), abre el enlace del build desde el móvil, descarga el APK e instálalo (Android pedirá permitir "instalar apps desconocidas").
+   Don't register `EXPO_PUBLIC_TMDB_API_KEY` as an EAS environment variable: the key would be bundled into the APK you share. Each user enters their own during onboarding (and can change it in Settings).
+3. When it finishes (~10–20 min in the free queue), open the build link on your phone, download the APK and install it (Android will ask you to allow "install unknown apps").
 
-Cada cambio futuro en el código requiere repetir el paso 2 e instalar el APK nuevo.
+Every future code change means repeating step 2 and installing the new APK.
 
-## ⚠️ Limitaciones conocidas
+## ⚠️ Known limitations
 
-- El scraping depende del HTML de Letterboxd: si cambian su markup, hay que actualizar los selectores en `src/services/letterboxd.ts`.
-- Se analizan como máximo 10 páginas de la watchlist (280 películas). Si tu lista es mayor, la app te avisa de que está truncada.
-- La región de streaming está fijada a España (`ES`) en `src/services/tmdb.ts`.
-- Cada usuario usa su propia API key de TMDB, guardada en local en el dispositivo. La del `.env` (prefijo `EXPO_PUBLIC_`) se empaqueta en el bundle si está definida al compilar: úsala solo en desarrollo y no subas tu `.env` a ningún repositorio (ya está en `.gitignore`).
+- Scraping depends on Letterboxd's HTML: if their markup changes, the selectors in `src/services/letterboxd.ts` must be updated.
+- At most 10 pages of the watchlist are analyzed (280 films). If your list is longer, the app warns you that it was truncated.
+- The streaming region is fixed to Spain (`ES`) in `src/services/tmdb.ts`.
+- Each user uses their own TMDB API key, stored locally on the device. The one in `.env` (prefix `EXPO_PUBLIC_`) is bundled if it is defined at build time: use it only for development and never commit your `.env` to any repository (it is already in `.gitignore`).
+
+## License
+
+[MIT](LICENSE) © 2026 Manuel Queiro
