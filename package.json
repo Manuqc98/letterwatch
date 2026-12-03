@@ -8,7 +8,6 @@
     "@react-native-async-storage/async-storage": "2.2.0",
     "@react-native-community/slider": "5.0.1",
     "axios": "^1.20.0",
-    "cheerio": "1.0.0-rc.12",
     "expo": "^54.0.0",
     "expo-constants": "~18.0.14",
     "expo-font": "~14.0.12",
@@ -32,8 +31,9 @@
   },
   "scripts": {
     "start": "expo start",
-    "reset-project": "node ./scripts/reset-project.js",
     "android": "expo start --android",
+    "android:release": "EXPO_NO_DOTENV=1 CMAKE_BUILD_PARALLEL_LEVEL=2 NODE_OPTIONS=--max-old-space-size=1536 sh -c 'cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a -Dorg.gradle.jvmargs=\"-Xmx1536m -XX:MaxMetaspaceSize=512m\" --no-parallel --max-workers=2 --no-daemon'",
+    "android:install": "adb install -r android/app/build/outputs/apk/release/app-release.apk && adb shell monkey -p com.manuelqueiro.letterwatch -c android.intent.category.LAUNCHER 1",
     "ios": "expo start --ios",
     "web": "expo start --web",
     "lint": "expo lint"

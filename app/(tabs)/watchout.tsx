@@ -1,5 +1,6 @@
 import { View } from 'react-native';
 import { Text, useTheme } from 'react-native-paper';
+import { useLanguage } from '../../src/context/LanguageContext';
 import { useWatchlist, fmtDay, LeavingMovie } from '../../src/context/WatchlistContext';
 import { MovieGrid } from '../../src/components/MovieGrid';
 import { NoticeCard } from '../../src/components/NoticeCard';
@@ -10,18 +11,18 @@ import { Spacing } from '../../src/constants/theme';
 
 export default function WatchOut() {
   const theme = useTheme();
+  const { language, t } = useLanguage();
   const { leavingMovies, jwAvailable, jwStale, jwFetchFailed, isLoading } = useWatchlist();
 
   const listHeader = (
     <View style={{ gap: Spacing.sm, marginBottom: Spacing.md }}>
       <Text variant="bodyMedium" style={{ marginTop: Spacing.sm, color: theme.colors.onSurfaceVariant }}>
-        Películas de tu watchlist que se van pronto de tus plataformas. Si es tu única
-        plataforma con la película, lo verás marcado.
+        {t.watchout.header}
       </Text>
       {jwStale && (
         <NoticeCard
           icon="cloud-alert"
-          text="No se pudieron actualizar las salidas; se muestran los últimos datos disponibles."
+          text={t.watchout.staleNotice}
           tone="secondary"
         />
       )}
@@ -32,18 +33,14 @@ export default function WatchOut() {
   const listEmpty = isLoading ? null : !jwAvailable ? (
     <EmptyState
       icon="clock-alert-outline"
-      title="Sin datos de salidas"
-      body={
-        jwFetchFailed
-          ? 'La fuente de salidas no está disponible ahora mismo. Vuelve a intentarlo más tarde.'
-          : 'Pulsa Actualizar para consultar qué películas se van pronto.'
-      }
+      title={t.watchout.noDataTitle}
+      body={jwFetchFailed ? t.watchout.noDataFailedBody : t.watchout.noDataInitialBody}
     />
   ) : (
     <EmptyState
       icon="clock-check-outline"
-      title="Nada se va pronto"
-      body="Ninguna película de tu watchlist tiene fecha de salida próxima en tus plataformas. ¡Sin prisas!"
+      title={t.watchout.emptyTitle}
+      body={t.watchout.emptyBody}
     />
   );
 
@@ -53,9 +50,12 @@ export default function WatchOut() {
         movies={leavingMovies}
         listHeader={listHeader}
         listEmpty={listEmpty}
-        getSubtitle={(movie) => ({ text: `hasta ${fmtDay(movie.availableTo)}`, tone: 'error' })}
-        // "Solo aquí" cabe en tarjetas de ~104dp; "Única plataforma" se truncaba
-        getBadge={(movie) => (movie.singlePlatform ? 'Solo aquí' : undefined)}
+        getSubtitle={(movie) => ({
+          text: t.watchout.untilDate(fmtDay(movie.availableTo, language)),
+          tone: 'error',
+        })}
+        // Etiqueta corta para caber en tarjetas de ~104dp sin truncarse
+        getBadge={(movie) => (movie.singlePlatform ? t.watchout.onlyHereBadge : undefined)}
       />
       <ScanFab />
     </View>

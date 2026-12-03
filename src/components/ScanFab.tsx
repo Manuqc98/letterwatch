@@ -1,4 +1,5 @@
 import { FAB } from 'react-native-paper';
+import { useLanguage } from '../context/LanguageContext';
 import { useWatchlist } from '../context/WatchlistContext';
 import { Radius, Spacing } from '../constants/theme';
 
@@ -8,10 +9,11 @@ import { Radius, Spacing } from '../constants/theme';
 // inferior, por eso el bottom no suma insets.
 export function ScanFab() {
   const { isLoading, refresh } = useWatchlist();
+  const { t } = useLanguage();
   return (
     <FAB
       icon="refresh"
-      label="Actualizar"
+      label={t.common.refresh}
       variant="primary"
       loading={isLoading}
       disabled={isLoading}

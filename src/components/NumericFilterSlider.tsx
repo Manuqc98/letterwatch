@@ -3,10 +3,11 @@ import { View } from 'react-native';
 import Slider from '@react-native-community/slider';
 import { Text, TouchableRipple, useTheme } from 'react-native-paper';
 import { Radius, Spacing } from '../constants/theme';
+import { useLanguage } from '../context/LanguageContext';
 import { CompareOp, NumericFilter, NumericRange, opSymbol } from '../utils/movieFilters';
 
 interface Props {
-  label: string; // nombre del filtro para lectores de pantalla ("Duración")
+  label: string;
   range: NumericRange | null;
   filter: NumericFilter | null;
   defaultOp: CompareOp;
@@ -30,6 +31,7 @@ export function NumericFilterSlider({
   onChange,
 }: Props) {
   const theme = useTheme();
+  const { t } = useLanguage();
   const [pendingOp, setPendingOp] = useState<CompareOp>(filter?.op ?? defaultOp);
   const [draftValue, setDraftValue] = useState<number | null>(null);
   // true entre onSlidingStart y onSlidingComplete (arrastre o toque).
@@ -59,7 +61,7 @@ export function NumericFilterSlider({
   // ≤ resalta el tramo izquierdo de la barra; ≥, el derecho.
   const activeTrack = hasValue ? theme.colors.primary : theme.colors.surfaceVariant;
   const idleTrack = theme.colors.surfaceVariant;
-  const opWords = currentOp === 'lte' ? 'como máximo' : 'como mínimo';
+  const opWords = currentOp === 'lte' ? t.filters.slider.atMost : t.filters.slider.atLeast;
 
   return (
     <View style={{ gap: Spacing.xs }}>
@@ -73,7 +75,9 @@ export function NumericFilterSlider({
               borderless
               accessibilityRole="button"
               accessibilityState={{ selected: active }}
-              accessibilityLabel={op === 'lte' ? 'Menor o igual que' : 'Mayor o igual que'}
+              accessibilityLabel={
+                op === 'lte' ? t.filters.slider.lteA11y : t.filters.slider.gteA11y
+              }
               style={{
                 width: 44,
                 height: 34,
@@ -104,7 +108,9 @@ export function NumericFilterSlider({
             fontWeight: hasValue ? '700' : '400',
           }}
         >
-          {hasValue ? `${opSymbol(currentOp)} ${formatValue(activeValue)}` : 'Desliza la barra'}
+          {hasValue
+            ? `${opSymbol(currentOp)} ${formatValue(activeValue)}`
+            : t.filters.slider.slidePrompt}
         </Text>
       </View>
 
@@ -134,7 +140,9 @@ export function NumericFilterSlider({
           commit(v);
         }}
         accessibilityLabel={`${label}, ${opWords}`}
-        accessibilityValue={{ text: hasValue ? formatValue(activeValue) : 'sin filtro' }}
+        accessibilityValue={{
+          text: hasValue ? formatValue(activeValue) : t.filters.slider.noFilter,
+        }}
       />
 
       {/* Extremos: mínimo y máximo de la lista */}

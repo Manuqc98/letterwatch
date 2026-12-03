@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { ScrollView, View } from 'react-native';
 import { Chip, Text, useTheme } from 'react-native-paper';
-import { TMDB_GENRES } from '../constants/genres';
+import { TMDB_GENRES_BY_LANG } from '../constants/genres';
 import { Radius, Spacing } from '../constants/theme';
+import { useLanguage } from '../context/LanguageContext';
 import {
   AvailableFilterOptions,
   CompareOp,
@@ -30,7 +31,7 @@ const SORT_ICONS: Record<SortField, string> = {
 interface NumericFilterConfig {
   key: NumericFilterKey;
   label: string;
-  summaryPrefix: string; // "Nota ≥ 7,5" vs "≤ 1h 45m"
+  summaryPrefix: string;
   visible: boolean;
   range: NumericRange | null;
   defaultOp: CompareOp;
@@ -62,7 +63,9 @@ export function FeedControls({
   onClearAllFilters,
 }: Props) {
   const theme = useTheme();
+  const { language, t } = useLanguage();
   const [expanded, setExpanded] = useState<FilterCategory | null>(null);
+  const genreDict = TMDB_GENRES_BY_LANG[language];
 
   const toggleExpanded = (cat: FilterCategory) => {
     setExpanded((prev) => (prev === cat ? null : cat));
@@ -74,33 +77,33 @@ export function FeedControls({
   const numericFilters: NumericFilterConfig[] = [
     {
       key: 'runtime',
-      label: 'Duración',
+      label: t.filters.runtime,
       summaryPrefix: '',
       visible: true,
       range: options.runtimeRange,
       defaultOp: 'lte',
-      emptyMessage: 'Pulsa Actualizar para cargar la duración de tus películas.',
-      formatValue: formatRuntime,
+      emptyMessage: t.filters.runtimeEmpty,
+      formatValue: (v) => formatRuntime(v, language),
     },
     {
       key: 'year',
-      label: 'Época',
+      label: t.filters.year,
       summaryPrefix: '',
       visible: options.yearRange !== null,
       range: options.yearRange,
       defaultOp: 'gte',
-      emptyMessage: 'No hay años disponibles en tu lista.',
+      emptyMessage: t.filters.yearEmpty,
       formatValue: String,
     },
     {
       key: 'rating',
-      label: 'Nota',
-      summaryPrefix: 'Nota ',
+      label: t.filters.rating,
+      summaryPrefix: t.filters.ratingPrefix,
       visible: options.ratingTenthsRange !== null,
       range: options.ratingTenthsRange,
       defaultOp: 'gte',
-      emptyMessage: 'No hay puntuaciones disponibles.',
-      formatValue: formatRatingTenths,
+      emptyMessage: t.filters.ratingEmpty,
+      formatValue: (v) => formatRatingTenths(v, language),
     },
   ];
 
@@ -121,10 +124,10 @@ export function FeedControls({
 
   const genreSummary =
     filters.genres.size === 0
-      ? 'Género'
+      ? t.filters.genre
       : filters.genres.size === 1
-        ? TMDB_GENRES[[...filters.genres][0]]
-        : `Géneros (${filters.genres.size})`;
+        ? genreDict[[...filters.genres][0]]
+        : t.filters.genresCount(filters.genres.size);
 
   const numericSummary = (config: NumericFilterConfig, filter: NumericFilter | null) =>
     filter
@@ -141,7 +144,8 @@ export function FeedControls({
       >
         {SORT_OPTIONS.map((opt) => {
           const active = sort.field === opt.field;
-          const dirLabel = sort.direction === 'asc' ? 'ascendente' : 'descendente';
+          const label = t.filters.sort[opt.field];
+          const dirLabel = sort.direction === 'asc' ? t.filters.asc : t.filters.desc;
           return (
             <Chip
               key={opt.field}
@@ -157,9 +161,7 @@ export function FeedControls({
               }
               onPress={() => onSelectSort(opt.field)}
               accessibilityLabel={
-                active
-                  ? `Ordenado por ${opt.label}, ${dirLabel}. Pulsa para invertir`
-                  : `Ordenar por ${opt.label}`
+                active ? t.filters.sortedByA11y(label, dirLabel) : t.filters.sortByA11y(label)
               }
               style={{
                 backgroundColor: active
@@ -172,7 +174,7 @@ export function FeedControls({
                   : theme.colors.onSurfaceVariant,
               }}
             >
-              {opt.label}
+              {label}
             </Chip>
           );
         })}
@@ -231,7 +233,7 @@ export function FeedControls({
             style={{ backgroundColor: 'transparent', borderColor: theme.colors.outlineVariant }}
             textStyle={{ color: theme.colors.onSurfaceVariant }}
           >
-            Limpiar ({activeFilterCount})
+            {t.filters.clearCount(activeFilterCount)}
           </Chip>
         )}
       </ScrollView>
@@ -265,7 +267,7 @@ export function FeedControls({
                       }}
                       textStyle={chipTextStyle(active)}
                     >
-                      {TMDB_GENRES[id]}
+                      {genreDict[id]}
                     </Chip>
                   );
                 })}
@@ -275,7 +277,7 @@ export function FeedControls({
                 variant="bodySmall"
                 style={{ color: theme.colors.onSurfaceVariant, paddingVertical: 4 }}
               >
-                Pulsa Actualizar para cargar los géneros.
+                {t.filters.genresEmpty}
               </Text>
             ))}
 

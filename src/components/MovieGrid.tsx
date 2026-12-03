@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react';
+import { useCallback, type ReactElement } from 'react';
 import { FlatList, useWindowDimensions } from 'react-native';
 import type { VisibleMovie } from '../context/WatchlistContext';
 import { MoviePosterCard, type SubtitleTone } from './MoviePosterCard';
@@ -28,6 +28,22 @@ export function MovieGrid<T extends VisibleMovie>({
   const { width } = useWindowDimensions();
   const cardWidth = Math.floor((width - Spacing.md * 2 - GRID_GAP * (NUM_COLUMNS - 1)) / NUM_COLUMNS);
 
+  const renderItem = useCallback(
+    ({ item }: { item: T }) => {
+      const subtitle = getSubtitle?.(item);
+      return (
+        <MoviePosterCard
+          movie={item}
+          width={cardWidth}
+          subtitleText={subtitle?.text}
+          subtitleTone={subtitle?.tone}
+          badge={getBadge?.(item)}
+        />
+      );
+    },
+    [cardWidth, getSubtitle, getBadge]
+  );
+
   return (
     <FlatList
       data={movies}
@@ -38,18 +54,11 @@ export function MovieGrid<T extends VisibleMovie>({
       contentContainerStyle={{ padding: Spacing.md, paddingBottom: 88, gap: GRID_GAP + 4 }}
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode="on-drag"
-      renderItem={({ item }) => {
-        const subtitle = getSubtitle?.(item);
-        return (
-          <MoviePosterCard
-            movie={item}
-            width={cardWidth}
-            subtitleText={subtitle?.text}
-            subtitleTone={subtitle?.tone}
-            badge={getBadge?.(item)}
-          />
-        );
-      }}
+      initialNumToRender={12}
+      maxToRenderPerBatch={12}
+      windowSize={7}
+      removeClippedSubviews
+      renderItem={renderItem}
       ListHeaderComponent={listHeader}
       ListEmptyComponent={listEmpty}
     />

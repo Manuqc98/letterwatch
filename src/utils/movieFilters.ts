@@ -1,4 +1,6 @@
-import { TMDB_GENRES } from '../constants/genres';
+import { TMDB_GENRES_BY_LANG } from '../constants/genres';
+import { formatDecimal, formatRuntimeLocalized } from '../i18n/format';
+import { DEFAULT_LANGUAGE, type LanguageCode } from '../i18n/types';
 import type { CachedMovie } from '../services/storage';
 
 export type SortField = 'rating' | 'runtime' | 'year';
@@ -16,12 +18,11 @@ export const DEFAULT_SORT: SortState = {
 
 export const SORT_OPTIONS: {
   field: SortField;
-  label: string;
   defaultDir: SortDirection;
 }[] = [
-  { field: 'rating', label: 'Nota', defaultDir: 'desc' },
-  { field: 'runtime', label: 'Duración', defaultDir: 'asc' },
-  { field: 'year', label: 'Año', defaultDir: 'desc' },
+  { field: 'rating', defaultDir: 'desc' },
+  { field: 'runtime', defaultDir: 'asc' },
+  { field: 'year', defaultDir: 'desc' },
 ];
 
 // Inclusivos: "≤ 2h" incluye las que duran justo 2h, y con la barra en un
@@ -71,15 +72,15 @@ export interface AvailableFilterOptions {
   missingRuntimeCount: number;
 }
 
-export function formatRuntime(minutes: number): string {
-  if (minutes < 60) return `${minutes} min`;
-  const h = Math.floor(minutes / 60);
-  const m = minutes % 60;
-  return m === 0 ? `${h}h` : `${h}h ${m}m`;
+export function formatRuntime(minutes: number, language: LanguageCode = DEFAULT_LANGUAGE): string {
+  return formatRuntimeLocalized(minutes, language);
 }
 
-export function formatRatingTenths(tenths: number): string {
-  return (tenths / 10).toFixed(1).replace('.', ',');
+export function formatRatingTenths(
+  tenths: number,
+  language: LanguageCode = DEFAULT_LANGUAGE
+): string {
+  return formatDecimal(tenths / 10, language);
 }
 
 function ratingTenths(movie: CachedMovie): number | null {
@@ -92,7 +93,11 @@ function parseYear(year?: string): number | null {
   return Number.isNaN(n) ? null : n;
 }
 
-export function extractAvailableOptions(movies: CachedMovie[]): AvailableFilterOptions {
+export function extractAvailableOptions(
+  movies: CachedMovie[],
+  language: LanguageCode = DEFAULT_LANGUAGE
+): AvailableFilterOptions {
+  const genreDict = TMDB_GENRES_BY_LANG[language];
   const genreCounts = new Map<number, number>();
 
   let minRuntime = Infinity;
@@ -109,7 +114,7 @@ export function extractAvailableOptions(movies: CachedMovie[]): AvailableFilterO
       missingGenresCount++;
     } else {
       for (const id of movie.genreIds) {
-        if (TMDB_GENRES[id]) genreCounts.set(id, (genreCounts.get(id) ?? 0) + 1);
+        if (genreDict[id]) genreCounts.set(id, (genreCounts.get(id) ?? 0) + 1);
       }
     }
 
@@ -135,7 +140,7 @@ export function extractAvailableOptions(movies: CachedMovie[]): AvailableFilterO
 
   return {
     genres: [...genreCounts.entries()].sort(
-      (a, b) => b[1] - a[1] || TMDB_GENRES[a[0]].localeCompare(TMDB_GENRES[b[0]], 'es')
+      (a, b) => b[1] - a[1] || genreDict[a[0]].localeCompare(genreDict[b[0]], language)
     ),
     runtimeRange: minRuntime <= maxRuntime ? { min: minRuntime, max: maxRuntime } : null,
     yearRange: minYear <= maxYear ? { min: minYear, max: maxYear } : null,
@@ -202,15 +207,24 @@ function compareNullableNumber(
 
 // Orden por defecto (y desempate de los demás): nota desc → año reciente →
 // alfabético. Lo comparten Ready, News y WatchOut.
-export function compareByRating(a: CachedMovie, b: CachedMovie): number {
+export function compareByRating(
+  a: CachedMovie,
+  b: CachedMovie,
+  language: LanguageCode = DEFAULT_LANGUAGE
+): number {
   const byRating = compareNullableNumber(ratingTenths(a), ratingTenths(b), 'desc');
   if (byRating !== 0) return byRating;
   const byYear = compareNullableNumber(parseYear(a.year), parseYear(b.year), 'desc');
   if (byYear !== 0) return byYear;
-  return a.title.localeCompare(b.title, 'es');
+  return a.title.localeCompare(b.title, language);
 }
 
-export function compareMovies(a: CachedMovie, b: CachedMovie, sort: SortState): number {
+export function compareMovies(
+  a: CachedMovie,
+  b: CachedMovie,
+  sort: SortState,
+  language: LanguageCode = DEFAULT_LANGUAGE
+): number {
   let primary = 0;
   switch (sort.field) {
     case 'rating':
@@ -224,11 +238,15 @@ export function compareMovies(a: CachedMovie, b: CachedMovie, sort: SortState): 
       break;
   }
   if (primary !== 0) return primary;
-  return compareByRating(a, b);
+  return compareByRating(a, b, language);
 }
 
-export function sortMovies<T extends CachedMovie>(movies: T[], sort: SortState): T[] {
-  return [...movies].sort((a, b) => compareMovies(a, b, sort));
+export function sortMovies<T extends CachedMovie>(
+  movies: T[],
+  sort: SortState,
+  language: LanguageCode = DEFAULT_LANGUAGE
+): T[] {
+  return [...movies].sort((a, b) => compareMovies(a, b, sort, language));
 }
 
 // Aplica todos los filtros activos (AND entre categorías, OR dentro de

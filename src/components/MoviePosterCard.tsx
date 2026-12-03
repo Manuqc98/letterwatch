@@ -4,8 +4,10 @@ import { Icon, Text, TouchableRipple, useTheme } from 'react-native-paper';
 import { Image } from 'expo-image';
 import { openURL } from 'expo-linking';
 import type { VisibleMovie } from '../context/WatchlistContext';
+import { useLanguage } from '../context/LanguageContext';
 import { PLATFORMS, TMDB_LOGO_BASE } from '../constants/platforms';
 import { Radius } from '../constants/theme';
+import { formatDecimal } from '../i18n/format';
 
 // Abre la ficha de la película: la app de Letterboxd si está instalada
 // (esquema letterboxd://), y si el sistema lo rechaza, la web.
@@ -16,7 +18,7 @@ async function openInLetterboxd(slug: string) {
     try {
       await openURL(`https://letterboxd.com/film/${slug}/`);
     } catch (e) {
-      console.error('No se pudo abrir Letterboxd:', e);
+      console.error('Could not open Letterboxd:', e);
     }
   }
 }
@@ -31,7 +33,7 @@ interface Props {
   // News: "desde 12/09" (primary) · WatchOut: "hasta 20/09" (error) · Ready: duración/año (muted)
   subtitleText?: string;
   subtitleTone?: SubtitleTone;
-  badge?: string; // WatchOut: "Única plataforma"
+  badge?: string;
 }
 
 const MAX_LOGOS = 3;
@@ -44,14 +46,18 @@ export const MoviePosterCard = memo(function MoviePosterCard({
   badge,
 }: Props) {
   const theme = useTheme();
+  const { language, t } = useLanguage();
   const logos = movie.matched.slice(0, MAX_LOGOS);
   const extra = movie.matched.length - logos.length;
+  const formattedRating = movie.voteAverage != null ? formatDecimal(movie.voteAverage, language) : null;
 
   // Una sola parada de TalkBack por tarjeta, con todo el contexto.
   const a11yLabel = [
     `${movie.title}${movie.year ? `, ${movie.year}` : ''}`,
-    movie.voteAverage != null ? `nota ${movie.voteAverage.toFixed(1).replace('.', ',')}` : null,
-    movie.matched.length > 0 ? `en ${movie.matched.map((k) => PLATFORMS[k].name).join(', ')}` : null,
+    formattedRating != null ? t.card.ratingA11y(formattedRating) : null,
+    movie.matched.length > 0
+      ? t.card.onPlatformsA11y(movie.matched.map((k) => PLATFORMS[k].name).join(', '))
+      : null,
     subtitleText ?? null,
     badge ?? null,
   ]
@@ -65,7 +71,7 @@ export const MoviePosterCard = memo(function MoviePosterCard({
       style={{ width, borderRadius: Radius.sm }}
       accessibilityRole="button"
       accessibilityLabel={a11yLabel}
-      accessibilityHint="Abre la película en Letterboxd"
+      accessibilityHint={t.card.openHint}
     >
       <View>
       <View>
@@ -126,7 +132,7 @@ export const MoviePosterCard = memo(function MoviePosterCard({
       {/* Los textos de esta fila limitan el fontScale y encogen antes que
           desbordar los ~104dp de tarjeta con fuentes de accesibilidad. */}
       <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 2, minHeight: 18 }}>
-        {movie.voteAverage != null && (
+        {formattedRating != null && (
           <>
             <Icon source="star" size={12} color={theme.colors.primary} />
             <Text
@@ -135,7 +141,7 @@ export const MoviePosterCard = memo(function MoviePosterCard({
               maxFontSizeMultiplier={1.5}
               style={{ color: theme.colors.onSurfaceVariant, marginLeft: 2, flexShrink: 1 }}
             >
-              {movie.voteAverage.toFixed(1).replace('.', ',')}
+              {formattedRating}
             </Text>
           </>
         )}

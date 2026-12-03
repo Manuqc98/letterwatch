@@ -1,7 +1,7 @@
 # Arquitectura del Sistema - LetterWatch
 
 ## 1. Propósito del Proyecto
-**LetterWatch** es una aplicación móvil (Android / iOS) desarrollada con React Native y Expo que soluciona el problema de disponibilidad de streaming para los usuarios de [Letterboxd](https://letterboxd.com). La app extrae la Watchlist pública de un usuario mediante web scraping, cruza cada título con la API de **The Movie Database (TMDB)** y la API GraphQL de **JustWatch**, y presenta de forma instantánea qué películas de su lista están incluidas ("Flatrate") en los servicios de suscripción que el usuario tiene activos en España (`ES`), además de avisar sobre novedades recientes y títulos que abandonarán los catálogos próximamente.
+**LetterWatch** es una aplicación móvil (Android / iOS) desarrollada con React Native y Expo que soluciona el problema de disponibilidad de streaming para los usuarios de [Letterboxd](https://letterboxd.com). La app extrae la Watchlist pública de un usuario mediante web scraping, cruza cada título con la API de **The Movie Database (TMDB)** y la API GraphQL de **JustWatch**, y presenta de forma instantánea qué películas de su lista están incluidas ("Flatrate") en los servicios de suscripción que el usuario tiene activos en la región europea seleccionada (21 países soportados, con España `ES` por defecto), además de avisar sobre novedades recientes y títulos que abandonarán los catálogos próximamente. La interfaz está disponible en 5 idiomas: español, inglés, francés, alemán y ruso.
 
 ---
 
@@ -19,12 +19,12 @@
   * **Expo Vector Icons** (`@expo/vector-icons@^15.1.1`, glifos Material Community Icons)
   * **React Native Safe Area Context & Screens** (`react-native-safe-area-context`, `react-native-screens`)
 * **Red, Datos y Scraping:**
-  * **Axios** (`axios@^1.20.0`, cliente HTTP para llamadas a Letterboxd, TMDB y JustWatch)
-  * **Cheerio** (`cheerio@1.0.0-rc.12`, parser HTML del lado cliente para extraer datos de Letterboxd)
+  * **Axios** (`axios@^1.20.0`, cliente HTTP para llamadas a Letterboxd, TMDB y JustWatch con timeout y `AbortSignal`)
+  * **Parser HTML ligero propio** en `src/services/letterboxd.ts` (extracción directa por atributos sin construir DOM completo)
 * **Almacenamiento Local:**
   * **AsyncStorage** (`@react-native-async-storage/async-storage@2.2.0`, persistencia de credenciales de usuario, selección de plataformas y caché de películas)
 * **Build y Distribución:**
-  * **Expo Application Services (EAS Build)** (`eas.json`) para compilación de APKs/AABs en la nube.
+  * **Expo Application Services (EAS Build)** (`eas.json`) para compilación de APKs/AABs en la nube, y scripts locales `android:release` / `android:install` en `package.json`.
 
 ---
 
@@ -46,29 +46,35 @@ letterwatch/
 │   │   ├── ApiKeyInput.tsx     # Campo de API Key de TMDB (onboarding y Ajustes) con enlace a TMDB
 │   │   ├── EmptyState.tsx      # Estado vacío para listas sin resultados o errores suaves
 │   │   ├── FeedControls.tsx    # Barra de chips rápidos para ordenación y filtros combinables
+│   │   ├── LanguagePickerDialog.tsx # Selector modal de idioma (ES, EN, FR, DE, RU)
 │   │   ├── MovieGrid.tsx       # Cuadrícula responsive de 3 columnas para pósters
-│   │   ├── MoviePosterCard.tsx # Tarjeta accesible de película con nota, logos y enlace
+│   │   ├── MoviePosterCard.tsx # Tarjeta accesible memoizada de película con nota, logos y enlace
 │   │   ├── NoticeCard.tsx      # Banner informativo tonal estilo Material 3
 │   │   ├── NumericFilterSlider.tsx # Filtro ≤/≥ con barra nativa (duración, época, nota)
-│   │   ├── PlatformList.tsx    # Lista agrupada con switches para activar plataformas
-│   │   ├── ProgressCard.tsx    # Barra de progreso y mensajes durante escaneos
+│   │   ├── PlatformList.tsx    # Lista agrupada con switches filtrada por la región activa
+│   │   ├── ProgressCard.tsx    # Barra de progreso suscrita a ScanProgressContext
+│   │   ├── RegionPickerDialog.tsx # Selector modal de región europea (21 países)
 │   │   ├── ScanFab.tsx         # Floating Action Button flotante para refrescar catálogo
 │   │   └── SnackbarProvider.tsx# Contexto y host global para avisos tipo toast
 │   ├── constants/              # Constantes de configuración, catálogo y diseño
-│   │   ├── genres.ts           # Diccionario oficial de géneros TMDB en español
-│   │   ├── platforms.ts        # Definición de plataformas ES, IDs TMDB y packages JW
+│   │   ├── genres.ts           # Diccionario oficial de géneros TMDB en 5 idiomas (es/en/fr/de/ru)
+│   │   ├── platforms.ts        # Catálogo europeo de plataformas, IDs TMDB, packages JW y regiones
+│   │   ├── regions.ts          # 21 países europeos soportados (ISO 3166-1 alpha-2 + banderas)
 │   │   └── theme.ts            # Semilla naranja (#FF8000), paletas M3 light/dark y tokens
 │   ├── context/
-│   │   └── WatchlistContext.tsx# Estado global: escaneo, caché y cruce con las plataformas del usuario
+│   │   ├── LanguageContext.tsx # Estado global de idioma, diccionarios y persistencia
+│   │   └── WatchlistContext.tsx# Estado global + ScanProgressContext: pipeline, región, pool TMDB, caché y cruce
+│   ├── i18n/                   # Sistema de internacionalización tipado (es, en, fr, de, ru)
+│   │   ├── format.ts           # Formateo localizado (fechas, decimales, duración, detección de locale)
+│   │   ├── translations.ts     # Diccionarios completos con pluralización en los 5 idiomas
+│   │   └── types.ts            # Tipos de idioma, metadatos (locale, TMDB/JW) e interfaz del diccionario
 │   ├── services/               # Integraciones externas y almacenamiento
-│   │   ├── justwatch.ts        # Cliente GraphQL no oficial de JustWatch (News & Leaving)
-│   │   ├── letterboxd.ts       # Scraper HTML de Letterboxd con Axios + Cheerio
-│   │   ├── storage.ts          # Abstracción sobre AsyncStorage: epoch y dueña única de la API Key
-│   │   └── tmdb.ts             # Cliente REST TMDB: retry ante 429, timeout, TmdbError y checkKey
+│   │   ├── justwatch.ts        # Cliente GraphQL de JustWatch (incremental en News + Leaving)
+│   │   ├── letterboxd.ts       # Scraper HTML ligero de Letterboxd (streaming por página, timeout, retry)
+│   │   ├── storage.ts          # Abstracción AsyncStorage: espejos en memoria, epoch e invalidación
+│   │   └── tmdb.ts             # Cliente REST TMDB: w342, fallback ±1 año, /watch/providers ligero y retry 429
 │   └── utils/
 │       └── movieFilters.ts     # Lógica pura de filtrado combinable, ordenación y formateo del feed
-├── scripts/
-│   └── reset-project.js        # Script utilitario inicial de Expo
 ├── AGENTS.md                   # Reglas e instrucciones para agentes de IA
 ├── app.json                    # Manifiesto de configuración de la app de Expo
 ├── eas.json                    # Configuración de compilaciones EAS (preview, production)

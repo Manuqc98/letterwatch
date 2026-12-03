@@ -7,18 +7,20 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import axios from 'axios';
 import { Button, Dialog, Portal, Text } from 'react-native-paper';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { StorageService, CachedData, CachedMovie, STALE_AFTER_DAYS } from '../services/storage';
-import { LetterboxdService, LetterboxdError } from '../services/letterboxd';
+import { LetterboxdService, LetterboxdError, WatchlistMovie } from '../services/letterboxd';
 import { TMDBService, TmdbError } from '../services/tmdb';
 import { JustWatchService, JustWatchEntry } from '../services/justwatch';
 import { PlatformKey, DEFAULT_PLATFORMS, matchPlatforms } from '../constants/platforms';
-import { compareByRating } from '../utils/movieFilters';
+import { DEFAULT_REGION, type RegionCode } from '../constants/regions';
+import { formatDayMonth } from '../i18n/format';
+import { DEFAULT_LANGUAGE, type LanguageCode } from '../i18n/types';
+import { useLanguage } from './LanguageContext';
 
-// watchlistIndex: posición en la watchlist de Letterboxd (orden de añadido).
-// Reservado para una futura ordenación "Añadidas recientemente".
-export type VisibleMovie = CachedMovie & { matched: PlatformKey[]; watchlistIndex?: number };
+export type VisibleMovie = CachedMovie & { matched: PlatformKey[] };
 export type NewsMovie = VisibleMovie & { availableFrom: string; newOn: PlatformKey[] };
 export type LeavingMovie = VisibleMovie & { availableTo: string; singlePlatform: boolean };
 
@@ -29,24 +31,63 @@ export type DialogState = {
   actions?: { label: string; onPress?: () => void }[];
 } | null;
 
-// Peticiones simultáneas a TMDB durante un escaneo (admite ~50/s; con 20
-// concurrentes y 1-2 req/película seguimos por debajo, y el retry de 429
-// del servicio cubre los picos).
-const BATCH_SIZE = 20;
+// Pool continuo de workers contra TMDB (admite ~50 req/s; con 24 workers
+// continuos no hay barreras por lote y el retry de 429 cubre posibles picos).
+const TMDB_CONCURRENCY = 24;
+// Los metadatos estáticos (póster, géneros, duración, nota) se refrescan al
+// completo cada 14 días; entre medias basta /watch/providers (~1 KB).
+const META_REFRESH_MS = 14 * 24 * 60 * 60 * 1000;
+// JustWatch se reutiliza sin volver a consultar si se actualizó hace < 6 h.
+const JW_TTL_MS = 6 * 60 * 60 * 1000;
+const PROGRESS_THROTTLE_MS = 120;
+const GRID_FLUSH_THROTTLE_MS = 400;
 
-// Formatea "YYYY-MM-DD..." como "DD/MM" sin pasar por Date: las fechas
-// date-only de JW parseadas como UTC cambiarían de día según el huso.
-export function fmtDay(iso: string): string {
-  const [, month, day] = iso.slice(0, 10).split('-');
-  return `${day}/${month}`;
+export function fmtDay(iso: string, language: LanguageCode = DEFAULT_LANGUAGE): string {
+  return formatDayMonth(iso, language);
 }
 
 function isoDayFromMs(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
+function ratingKey(movie: CachedMovie): number {
+  return movie.voteAverage != null ? Math.round(movie.voteAverage * 10) : -1;
+}
+
+// Orden de Ready: nota (a 1 decimal, como se muestra) desc → año reciente → alfabético.
+function compareByRating(a: CachedMovie, b: CachedMovie, language: LanguageCode): number {
+  const ratingA = ratingKey(a);
+  const ratingB = ratingKey(b);
+  if (ratingA !== ratingB) return ratingB - ratingA;
+  const yearA = a.year ? parseInt(a.year, 10) : 0;
+  const yearB = b.year ? parseInt(b.year, 10) : 0;
+  if (yearA !== yearB) return yearB - yearA;
+  return a.title.localeCompare(b.title, language);
+}
+
+function hasFreshMetadata(movie: CachedMovie | undefined, tmdbId: number, now: number): boolean {
+  if (!movie || movie.tmdbId !== tmdbId) return false;
+  if (movie.genreIds === undefined || movie.runtime === undefined || movie.voteAverage === undefined) {
+    return false;
+  }
+  // Migra progresivamente pósters antiguos de w500 a w342 en el siguiente escaneo.
+  if (movie.posterUrl?.includes('/t/p/w500/')) return false;
+  return movie.metaUpdatedAt != null && now - movie.metaUpdatedAt < META_REFRESH_MS;
+}
+
+function isAbortError(error: unknown): boolean {
+  return axios.isCancel(error) || (error instanceof Error && error.name === 'CanceledError');
+}
+
+interface ScanProgressValue {
+  isLoading: boolean;
+  progress: number | null;
+  progressMsg: string;
+}
+
 interface WatchlistContextValue {
   configured: boolean | null;
+  region: RegionCode;
   userPlatforms: Record<PlatformKey, boolean>;
   allMovies: CachedMovie[];
   readyMovies: VisibleMovie[];
@@ -56,8 +97,6 @@ interface WatchlistContextValue {
   truncated: boolean;
   isStale: boolean;
   isLoading: boolean;
-  progress: number | null;
-  progressMsg: string;
   jwAvailable: boolean; // hay datos JW (frescos o cacheados)
   jwStale: boolean; // el último refresh no pudo actualizar JW
   jwFetchFailed: boolean; // la última consulta a JW falló (haya caché o no)
@@ -66,16 +105,27 @@ interface WatchlistContextValue {
 }
 
 const WatchlistContext = createContext<WatchlistContextValue | null>(null);
+const ScanProgressContext = createContext<ScanProgressValue | null>(null);
 
 export function useWatchlist(): WatchlistContextValue {
   const value = useContext(WatchlistContext);
-  if (!value) throw new Error('useWatchlist debe usarse dentro de WatchlistProvider');
+  if (!value) throw new Error('useWatchlist must be used inside WatchlistProvider');
+  return value;
+}
+
+// Contexto separado para la barra de progreso: sus actualizaciones frecuentes
+// no re-renderizan las 3 cuadrículas de películas.
+export function useScanProgress(): ScanProgressValue {
+  const value = useContext(ScanProgressContext);
+  if (!value) throw new Error('useScanProgress must be used inside WatchlistProvider');
   return value;
 }
 
 export function WatchlistProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
+  const { language, meta, t } = useLanguage();
   const [configured, setConfigured] = useState<boolean | null>(null);
+  const [region, setRegion] = useState<RegionCode>(DEFAULT_REGION);
   const [userPlatforms, setUserPlatforms] = useState<Record<PlatformKey, boolean>>(DEFAULT_PLATFORMS);
   const [allMovies, setAllMovies] = useState<CachedMovie[]>([]);
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
@@ -85,46 +135,80 @@ export function WatchlistProvider({ children }: { children: ReactNode }) {
   const [progress, setProgress] = useState<number | null>(null); // null = indeterminado
   const [jwNews, setJwNews] = useState<JustWatchEntry[] | null>(null);
   const [jwLeaving, setJwLeaving] = useState<JustWatchEntry[] | null>(null);
+  const [jwTimestamp, setJwTimestamp] = useState<number | null>(null);
   const [jwFetchFailed, setJwFetchFailed] = useState(false);
   const [dialog, setDialog] = useState<DialogState>(null);
+
   // El Dialog sigue montado ~220ms durante su animación de cierre: se
   // renderiza el último contenido no nulo para que no parpadee al fallback.
   const lastDialogRef = useRef<NonNullable<DialogState> | null>(null);
   if (dialog) lastDialogRef.current = dialog;
   const dialogContent = dialog ?? lastDialogRef.current;
-  // Ref (no estado): el callback del focus lo lee sin sufrir stale closures.
-  const isRefreshingRef = useRef(false);
 
-  // Vuelca la caché en el estado. Una caché de otro usuario (cambio de
-  // cuenta) no vale: se deja la vista vacía.
-  const applyCache = useCallback((cache: CachedData | null, username: string | null) => {
-    if (cache && cache.username === username) {
-      setAllMovies(cache.movies);
-      setLastUpdated(cache.timestamp);
-      setTruncated(cache.truncated);
-      setJwNews(cache.news ?? null);
-      setJwLeaving(cache.leaving ?? null);
-    } else {
-      setAllMovies([]);
-      setLastUpdated(null);
-      setTruncated(false);
-      setJwNews(null);
-      setJwLeaving(null);
-    }
-  }, []);
+  // Refs para mantener `refresh` estable y evitar recargas redundantes en focus.
+  const isRefreshingRef = useRef(false);
+  const allMoviesRef = useRef(allMovies);
+  allMoviesRef.current = allMovies;
+  const jwNewsRef = useRef(jwNews);
+  jwNewsRef.current = jwNews;
+  const jwLeavingRef = useRef(jwLeaving);
+  jwLeavingRef.current = jwLeaving;
+  const jwTimestampRef = useRef(jwTimestamp);
+  jwTimestampRef.current = jwTimestamp;
+  const tRef = useRef(t);
+  tRef.current = t;
+  const metaRef = useRef(meta);
+  metaRef.current = meta;
+
+  const lastAppliedRef = useRef<{
+    username: string | null;
+    region: RegionCode;
+    cacheTimestamp: number | null;
+    platformsKey: string;
+  }>({ username: null, region: DEFAULT_REGION, cacheTimestamp: null, platformsKey: '' });
+
+  // Vuelca la caché en el estado. Una caché de otro usuario o de otra región
+  // no vale: se deja la vista vacía hasta que el usuario pulse Actualizar.
+  const applyCache = useCallback(
+    (cache: CachedData | null, username: string | null, activeRegion: RegionCode) => {
+      if (cache && cache.username === username && cache.region === activeRegion) {
+        setAllMovies(cache.movies);
+        setLastUpdated(cache.timestamp);
+        setTruncated(cache.truncated);
+        setJwNews(cache.news ?? null);
+        setJwLeaving(cache.leaving ?? null);
+        setJwTimestamp(cache.jwTimestamp ?? null);
+        lastAppliedRef.current.username = username;
+        lastAppliedRef.current.region = activeRegion;
+        lastAppliedRef.current.cacheTimestamp = cache.timestamp;
+      } else {
+        setAllMovies([]);
+        setLastUpdated(null);
+        setTruncated(false);
+        setJwNews(null);
+        setJwLeaving(null);
+        setJwTimestamp(null);
+        lastAppliedRef.current.username = username;
+        lastAppliedRef.current.region = activeRegion;
+        lastAppliedRef.current.cacheTimestamp = null;
+      }
+    },
+    []
+  );
 
   // Este provider vive en el layout de (tabs): el focus se liga al route
   // "(tabs)" del Stack raíz, así que cambiar de tab NO recarga, pero volver
-  // de Ajustes o del onboarding SÍ (misma semántica que la v1).
+  // de Ajustes o del onboarding SÍ — saltando setState si no cambió nada.
   useFocusEffect(
     useCallback(() => {
       let active = true;
       (async () => {
         try {
-          const [username, platforms, apiKey, cache] = await Promise.all([
+          const [username, platforms, apiKey, storedRegion, cache] = await Promise.all([
             StorageService.getUsername(),
             StorageService.getPlatforms(),
             StorageService.getTmdbApiKey(),
+            StorageService.getRegion(),
             StorageService.getCache(),
           ]);
           if (!active) return;
@@ -134,15 +218,31 @@ export function WatchlistProvider({ children }: { children: ReactNode }) {
             return;
           }
           setConfigured(true);
-          setUserPlatforms(platforms);
+          setRegion(storedRegion);
+
+          const platformsKey = JSON.stringify(platforms);
+          if (platformsKey !== lastAppliedRef.current.platformsKey) {
+            lastAppliedRef.current.platformsKey = platformsKey;
+            setUserPlatforms(platforms);
+          }
 
           // Con un escaneo en marcha no se pisa la lista con la caché vieja:
           // el propio escaneo actualizará el estado al terminar.
           if (isRefreshingRef.current) return;
 
-          applyCache(cache, username);
+          const effectiveTimestamp =
+            cache && cache.username === username && cache.region === storedRegion
+              ? cache.timestamp
+              : null;
+          if (
+            username !== lastAppliedRef.current.username ||
+            storedRegion !== lastAppliedRef.current.region ||
+            effectiveTimestamp !== lastAppliedRef.current.cacheTimestamp
+          ) {
+            applyCache(cache, username, storedRegion);
+          }
         } catch (e) {
-          console.error('Error cargando datos guardados:', e);
+          console.error('Error loading saved data:', e);
           // Un fallo transitorio de lectura no expulsa al onboarding a un
           // usuario ya configurado: solo se resuelve a false el primer load.
           if (active) setConfigured((prev) => prev ?? false);
@@ -154,108 +254,231 @@ export function WatchlistProvider({ children }: { children: ReactNode }) {
     }, [applyCache])
   );
 
-  // Un escaneo invalidado (logout, "Borrar todo" o cambio de usuario en
-  // Ajustes) no persiste nada, y además deja la vista como esté en disco:
-  // el focus no la recargó porque el escaneo seguía en marcha.
-  const resyncFromStorage = async () => {
-    const [username, cache] = await Promise.all([StorageService.getUsername(), StorageService.getCache()]);
-    applyCache(cache, username);
-  };
+  // Un escaneo invalidado (logout, "Borrar todo", cambio de usuario o región
+  // en Ajustes) no persiste nada, y además deja la vista como esté en disco.
+  const resyncFromStorage = useCallback(async () => {
+    const [username, storedRegion, cache] = await Promise.all([
+      StorageService.getUsername(),
+      StorageService.getRegion(),
+      StorageService.getCache(),
+    ]);
+    setRegion(storedRegion);
+    applyCache(cache, username, storedRegion);
+  }, [applyCache]);
 
-  const refresh = async () => {
+  const refresh = useCallback(async () => {
     if (isRefreshingRef.current) return;
 
     setIsLoading(true);
     isRefreshingRef.current = true;
     setProgress(null);
-    // Logout, "Borrar todo" o cambio de usuario en Ajustes incrementan la
-    // época: desde ese momento el escaneo ya no es del usuario actual.
+    setProgressMsg(tRef.current.scan.fetchingWatchlist);
+
     const epochAtStart = StorageService.getCacheEpoch();
     const invalidated = () => StorageService.getCacheEpoch() !== epochAtStart;
-    // Si la clave se cambia en Ajustes durante el escaneo, un 401 posterior
-    // es de la anterior y no se acusa a la nueva.
+    const abortController = new AbortController();
+    const unsubscribeInvalidation = StorageService.onScanInvalidated(() => {
+      abortController.abort();
+    });
+
     let keyAtStart: string | null = null;
     try {
       keyAtStart = await StorageService.getTmdbApiKey();
-      if (!keyAtStart) throw new TmdbError('NOT_CONFIGURED', 'No hay API Key de TMDB configurada.');
-      const username = await StorageService.getUsername();
+      if (!keyAtStart) throw new TmdbError('NOT_CONFIGURED', 'TMDB API key not configured.');
+      const [username, activeRegion, diskCache] = await Promise.all([
+        StorageService.getUsername(),
+        StorageService.getRegion(),
+        StorageService.getCache(),
+      ]);
       if (!username) return;
+      setRegion(activeRegion);
 
-      // JustWatch corre en paralelo al escaneo TMDB (hosts distintos).
-      // El handler va adjunto DESDE LA CREACIÓN (null = fuente caída): así
-      // no hay unhandled rejections si el escaneo aborta antes del await,
-      // y un fallo en una fuente no tira el resultado de la otra.
-      const jwNewsPromise = JustWatchService.getNewOnPlatforms().catch((e) => {
-        console.error('JustWatch novedades no disponible:', e);
-        return null;
+      const scanStartMs = Date.now();
+      const sameUserAndRegion =
+        diskCache?.username === username && diskCache.region === activeRegion;
+      const tmdbLanguage = metaRef.current.tmdbLanguage;
+      const jwLanguage = metaRef.current.jwLanguage;
+
+      const prevJwNews = sameUserAndRegion ? jwNewsRef.current : null;
+      const prevJwLeaving = sameUserAndRegion ? jwLeavingRef.current : null;
+      const prevJwTs = sameUserAndRegion ? jwTimestampRef.current : null;
+
+      // Si JustWatch se refrescó hace menos de 6h para la MISMA región y tenemos
+      // ambas listas, reutilizamos caché para ahorrar peticiones GraphQL.
+      const jwIsFresh =
+        sameUserAndRegion &&
+        prevJwTs != null &&
+        scanStartMs - prevJwTs < JW_TTL_MS &&
+        prevJwNews !== null &&
+        prevJwLeaving !== null;
+
+      let jwSettled = jwIsFresh;
+      const jwNewsPromise = jwIsFresh
+        ? Promise.resolve<JustWatchEntry[] | null>(prevJwNews)
+        : JustWatchService.getNewOnPlatforms({
+            region: activeRegion,
+            language: jwLanguage,
+            sinceMs: prevJwTs,
+            existing: prevJwNews,
+            signal: abortController.signal,
+          }).catch((e) => {
+            if (!isAbortError(e)) console.error('JustWatch news unavailable:', e);
+            return null;
+          });
+      const jwLeavingPromise = jwIsFresh
+        ? Promise.resolve<JustWatchEntry[] | null>(prevJwLeaving)
+        : JustWatchService.getLeavingSoon({
+            region: activeRegion,
+            language: jwLanguage,
+            signal: abortController.signal,
+          }).catch((e) => {
+            if (!isAbortError(e)) console.error('JustWatch leaving unavailable:', e);
+            return null;
+          });
+      const jwAllPromise = Promise.all([jwNewsPromise, jwLeavingPromise]).then((res) => {
+        jwSettled = true;
+        return res;
       });
-      const jwLeavingPromise = JustWatchService.getLeavingSoon().catch((e) => {
-        console.error('JustWatch salidas no disponible:', e);
-        return null;
-      });
 
-      setProgressMsg('Obteniendo tu Watchlist de Letterboxd...');
-      const { movies: watchlist, truncated: wasTruncated } = await LetterboxdService.fetchWatchlist(username);
-
-      if (watchlist.length === 0) {
-        if (invalidated()) {
-          await resyncFromStorage();
-          return;
-        }
-        setDialog({
-          icon: 'movie-off-outline',
-          title: 'Watchlist vacía',
-          message: 'Tu watchlist no tiene películas, o es privada.',
-        });
-        return;
-      }
-
-      const previousById = new Map(allMovies.map((m) => [m.id, m]));
-      let failedCount = 0;
-
-      // Render progresivo: el grid arranca sembrado con la caché de las
-      // películas que siguen en la watchlist y se actualiza por lotes.
+      // Si el usuario cambió solo de región, reutilizamos tmdbId y metadatos
+      // (póster, géneros, duración, nota) de la caché en disco del mismo usuario
+      // para consultar únicamente /watch/providers (~1 KB) de la nueva región.
+      const seedMovies =
+        allMoviesRef.current.length > 0
+          ? allMoviesRef.current
+          : diskCache?.username === username
+            ? diskCache.movies
+            : [];
+      const previousById = new Map(seedMovies.map((m) => [m.id, m]));
       const interim = new Map<string, CachedMovie>();
-      for (const movie of watchlist) {
-        const prev = previousById.get(movie.id);
-        if (prev) interim.set(movie.id, prev);
-      }
-      // Preserva el orden exacto de la watchlist de Letterboxd aunque se
-      // mezclen películas cacheadas con nuevas incorporaciones.
+      const orderedWatchlist: WatchlistMovie[] = [];
+      const queue: WatchlistMovie[] = [];
+      let queueIndex = 0;
+      let lbDone = false;
+      let lbError: unknown = null;
+      let wasTruncated = false;
+      let tmdbFatalError: TmdbError | null = null;
+      let failedCount = 0;
+      let completedCount = 0;
+      let estimatedTotal = 0;
+      let lastProgressFlush = 0;
+      let lastGridFlush = 0;
+
+      const waiters: (() => void)[] = [];
+      const wakeWorkers = () => {
+        while (waiters.length > 0) {
+          waiters.pop()?.();
+        }
+      };
+      const waitForWork = () =>
+        new Promise<void>((resolve) => {
+          waiters.push(resolve);
+        });
+
       const orderedInterim = () =>
-        watchlist
+        orderedWatchlist
           .map((m) => interim.get(m.id))
           .filter((m): m is CachedMovie => m !== undefined);
-      setAllMovies(orderedInterim());
 
-      for (let i = 0; i < watchlist.length; i += BATCH_SIZE) {
-        const batch = watchlist.slice(i, i + BATCH_SIZE);
-        setProgressMsg(`Comprobando disponibilidad ${Math.min(i + BATCH_SIZE, watchlist.length)}/${watchlist.length}...`);
-        const processed = await Promise.all(
-          batch.map(async (movie): Promise<CachedMovie | null> => {
-            const prev = previousById.get(movie.id);
-            try {
-              // El tmdbId de una película no cambia: se reutiliza el de
-              // escaneos anteriores y solo se buscan las películas nuevas.
-              const tmdbId =
-                prev && prev.tmdbId !== null
-                  ? prev.tmdbId
-                  : await TMDBService.searchMovie(movie.title, movie.year);
-              if (tmdbId === null) {
-                return {
-                  ...movie,
-                  tmdbId: null,
-                  posterUrl: null,
-                  flatrateProviderIds: [],
-                  voteAverage: null,
-                  genreIds: [],
-                  runtime: null,
-                  originalLanguage: null,
-                };
-              }
-              // Providers + nota + póster + géneros + duración + idioma en una sola petición.
-              const status = await TMDBService.getMovieStatus(tmdbId);
-              return {
+      const maybeFlushProgress = (force = false) => {
+        const now = Date.now();
+        if (!force && now - lastProgressFlush < PROGRESS_THROTTLE_MS) return;
+        lastProgressFlush = now;
+        const denom = Math.max(orderedWatchlist.length, estimatedTotal, 1);
+        setProgress(Math.min(completedCount / denom, 1));
+        setProgressMsg(tRef.current.scan.checkingAvailability(completedCount, denom));
+      };
+
+      const maybeFlushGrid = (force = false) => {
+        const now = Date.now();
+        if (!force && now - lastGridFlush < GRID_FLUSH_THROTTLE_MS) return;
+        lastGridFlush = now;
+        setAllMovies(orderedInterim());
+      };
+
+      const letterboxdTask = LetterboxdService.fetchWatchlist(username, {
+        signal: abortController.signal,
+        onPage: (pageMovies, metaPage) => {
+          for (const m of pageMovies) {
+            orderedWatchlist.push(m);
+            queue.push(m);
+            // Solo precargamos en la vista las películas previas si son de la misma región.
+            if (sameUserAndRegion) {
+              const prev = previousById.get(m.id);
+              if (prev) interim.set(m.id, prev);
+            }
+          }
+          estimatedTotal = Math.max(orderedWatchlist.length, metaPage.totalPages * 28);
+          maybeFlushGrid(metaPage.page === 1);
+          maybeFlushProgress(metaPage.page === 1);
+          wakeWorkers();
+        },
+      })
+        .then((res) => {
+          wasTruncated = res.truncated;
+          estimatedTotal = orderedWatchlist.length;
+        })
+        .catch((err) => {
+          lbError = err;
+          abortController.abort();
+        })
+        .finally(() => {
+          lbDone = true;
+          wakeWorkers();
+        });
+
+      const worker = async () => {
+        while (true) {
+          if (abortController.signal.aborted || tmdbFatalError || invalidated()) return;
+          if (queueIndex >= queue.length) {
+            if (lbDone) return;
+            await waitForWork();
+            continue;
+          }
+          const movie = queue[queueIndex++];
+          const prev = previousById.get(movie.id);
+          try {
+            const tmdbId =
+              prev && prev.tmdbId !== null
+                ? prev.tmdbId
+                : await TMDBService.searchMovie(
+                    movie.title,
+                    movie.year,
+                    abortController.signal,
+                    tmdbLanguage
+                  );
+
+            if (tmdbId === null) {
+              interim.set(movie.id, {
+                ...movie,
+                tmdbId: null,
+                posterUrl: null,
+                flatrateProviderIds: [],
+                voteAverage: null,
+                genreIds: [],
+                runtime: null,
+                metaUpdatedAt: scanStartMs,
+              });
+            } else if (hasFreshMetadata(prev, tmdbId, scanStartMs)) {
+              const flatrateProviderIds = await TMDBService.getWatchProviders(
+                tmdbId,
+                activeRegion,
+                abortController.signal
+              );
+              interim.set(movie.id, {
+                ...prev!,
+                title: movie.title,
+                year: movie.year,
+                flatrateProviderIds,
+              });
+            } else {
+              const status = await TMDBService.getMovieStatus(
+                tmdbId,
+                activeRegion,
+                abortController.signal,
+                tmdbLanguage
+              );
+              interim.set(movie.id, {
                 ...movie,
                 tmdbId,
                 posterUrl: status.posterUrl,
@@ -263,138 +486,196 @@ export function WatchlistProvider({ children }: { children: ReactNode }) {
                 voteAverage: status.voteAverage,
                 genreIds: status.genreIds,
                 runtime: status.runtime,
-                originalLanguage: status.originalLanguage,
-              };
-            } catch (err) {
-              // Clave rechazada o ausente: falla todo el escaneo, no esta película.
-              if (err instanceof TmdbError) throw err;
-              // Fallo de red/API: mejor conservar el dato anterior que
-              // cachear un falso "no disponible".
-              failedCount++;
-              return prev ?? null;
+                metaUpdatedAt: scanStartMs,
+              });
             }
-          })
-        );
-        // Invalidado a mitad: no se sigue pintando (ni consultando) la
-        // watchlist de un usuario que ya no es el actual.
-        if (invalidated()) {
+          } catch (err) {
+            if (err instanceof TmdbError) {
+              tmdbFatalError = err;
+              abortController.abort();
+              return;
+            }
+            if (isAbortError(err) || abortController.signal.aborted) return;
+            failedCount++;
+            if (sameUserAndRegion && prev) interim.set(movie.id, prev);
+          }
+
+          completedCount++;
+          maybeFlushProgress();
+          maybeFlushGrid();
+        }
+      };
+
+      await Promise.all([
+        letterboxdTask,
+        ...Array.from({ length: TMDB_CONCURRENCY }, worker),
+      ]);
+
+      if (tmdbFatalError) throw tmdbFatalError;
+      if (lbError) {
+        if (isAbortError(lbError) && invalidated()) {
           await resyncFromStorage();
           return;
         }
-        for (const movie of processed) {
-          if (movie) interim.set(movie.id, movie);
-        }
-        setAllMovies(orderedInterim());
-        setProgress(Math.min(i + BATCH_SIZE, watchlist.length) / watchlist.length);
+        throw lbError;
       }
+
+      if (invalidated()) {
+        await resyncFromStorage();
+        return;
+      }
+
+      if (orderedWatchlist.length === 0) {
+        setDialog({
+          icon: 'movie-off-outline',
+          title: tRef.current.scan.emptyWatchlistTitle,
+          message: tRef.current.scan.emptyWatchlistBody,
+        });
+        return;
+      }
+
       const results = orderedInterim();
+      const finishedAt = Date.now();
 
-      setProgressMsg('Consultando novedades de plataformas...');
-      // Degradación por fuente: la que falla (null) conserva sus datos
-      // anteriores; la que responde se actualiza.
-      const newsResult = await jwNewsPromise;
-      const leavingResult = await jwLeavingPromise;
-      const newsFinal = newsResult ?? jwNews;
-      const leavingFinal = leavingResult ?? jwLeaving;
-      const jwFailed = newsResult === null || leavingResult === null;
-
-      // Si durante el escaneo hubo un logout, "Borrar datos" o cambio de
-      // usuario, estos resultados ya no son suyos: no se persisten.
-      const currentUsername = await StorageService.getUsername();
-      if (currentUsername !== username || invalidated()) {
+      // Actualiza Ready to watch en cuanto termina TMDB (sin esperar a JustWatch).
+      const [currentUsernamePreJw, currentRegionPreJw] = await Promise.all([
+        StorageService.getUsername(),
+        StorageService.getRegion(),
+      ]);
+      if (currentUsernamePreJw !== username || currentRegionPreJw !== activeRegion || invalidated()) {
         await resyncFromStorage();
         return;
       }
 
       setAllMovies(results);
       setTruncated(wasTruncated);
-      setLastUpdated(Date.now());
+      setLastUpdated(finishedAt);
+      lastAppliedRef.current.username = username;
+      lastAppliedRef.current.region = activeRegion;
+      lastAppliedRef.current.cacheTimestamp = finishedAt;
+
+      if (!jwSettled) {
+        setProgress(null);
+        setProgressMsg(tRef.current.scan.updatingNews);
+      }
+
+      const [newsResult, leavingResult] = await jwAllPromise;
+      const newsFinal = newsResult ?? prevJwNews;
+      const leavingFinal = leavingResult ?? prevJwLeaving;
+      const jwFailed = !jwIsFresh && (newsResult === null || leavingResult === null);
+      const nextJwTimestamp = jwIsFresh
+        ? prevJwTs
+        : !jwFailed
+          ? Date.now()
+          : prevJwTs;
+
+      // Comprobación final antes de persistir en disco.
+      const [currentUsername, currentRegion] = await Promise.all([
+        StorageService.getUsername(),
+        StorageService.getRegion(),
+      ]);
+      if (currentUsername !== username || currentRegion !== activeRegion || invalidated()) {
+        await resyncFromStorage();
+        return;
+      }
+
       setJwNews(newsFinal);
       setJwLeaving(leavingFinal);
+      setJwTimestamp(nextJwTimestamp);
       setJwFetchFailed(jwFailed);
-      await StorageService.setCache(username, results, wasTruncated, newsFinal, leavingFinal);
+      await StorageService.setCache(
+        username,
+        activeRegion,
+        results,
+        wasTruncated,
+        newsFinal,
+        leavingFinal,
+        nextJwTimestamp
+      );
+      const latestCache = await StorageService.getCache();
+      lastAppliedRef.current.cacheTimestamp = latestCache?.timestamp ?? finishedAt;
 
       if (failedCount > 0) {
         setDialog({
           icon: 'cloud-alert',
-          title: 'Escaneo incompleto',
-          message: `No se pudo comprobar la disponibilidad de ${failedCount} película(s) (red o límite de la API). Se conservan sus datos anteriores; vuelve a actualizar más tarde.`,
+          title: tRef.current.scan.incompleteTitle,
+          message: tRef.current.scan.incompleteBody(failedCount),
         });
       }
     } catch (error) {
       // Abortado a mitad (p. ej. un 401): la vista vuelve a lo persistido
       // en vez de quedarse con la lista intermedia del escaneo.
-      await resyncFromStorage().catch((e) => console.error('Error resincronizando la vista:', e));
-      // Los errores de un escaneo invalidado son del usuario anterior.
-      if (invalidated()) return;
+      await resyncFromStorage().catch((e) => console.error('Error resyncing view:', e));
+      // Los errores de un escaneo invalidado son del usuario/región anterior.
+      if (invalidated() || isAbortError(error)) return;
+      const dict = tRef.current;
       if (error instanceof LetterboxdError && error.code === 'USER_NOT_FOUND') {
         setDialog({
           icon: 'account-question-outline',
-          title: 'Usuario no encontrado',
-          message: error.message,
+          title: dict.scan.userNotFoundTitle,
+          message: dict.scan.userNotFoundBody(error.username ?? ''),
           actions: [
-            { label: 'Cerrar' },
+            { label: dict.common.close },
             // navigate (no push): si Ajustes ya está abierto, no lo duplica.
-            { label: 'Ir a Ajustes', onPress: () => router.navigate('/settings') },
+            { label: dict.common.goToSettings, onPress: () => router.navigate('/settings') },
           ],
         });
       } else if (error instanceof LetterboxdError) {
         setDialog({
           icon: 'wifi-off',
-          title: 'Sin conexión con Letterboxd',
-          message: `${error.message} Comprueba tu conexión e inténtalo de nuevo.`,
+          title: dict.scan.letterboxdNetworkTitle,
+          message: dict.scan.letterboxdNetworkBody(error.page),
         });
       } else if (error instanceof TmdbError && error.code === 'INVALID_KEY') {
         if ((await StorageService.getTmdbApiKey()) !== keyAtStart) return;
         setDialog({
           icon: 'key-remove',
-          title: 'API Key no válida',
-          message: 'TMDB ha rechazado tu clave de API (401 Unauthorized). Ve a Ajustes y compruébala.',
+          title: dict.scan.invalidKeyTitle,
+          message: dict.scan.invalidKeyBody,
           actions: [
-            { label: 'Cerrar' },
-            { label: 'Ir a Ajustes', onPress: () => router.navigate('/settings') },
+            { label: dict.common.close },
+            { label: dict.common.goToSettings, onPress: () => router.navigate('/settings') },
           ],
         });
       } else if (error instanceof TmdbError) {
         setDialog({
           icon: 'key-alert-outline',
-          title: 'Falta la API key',
-          message: 'Configura tu API Key de TMDB en los Ajustes para poder escanear la disponibilidad.',
+          title: dict.scan.missingKeyTitle,
+          message: dict.scan.missingKeyBody,
           actions: [
-            { label: 'Cerrar' },
-            { label: 'Ir a Ajustes', onPress: () => router.navigate('/settings') },
+            { label: dict.common.close },
+            { label: dict.common.goToSettings, onPress: () => router.navigate('/settings') },
           ],
         });
       } else {
         console.error(error);
         setDialog({
           icon: 'alert-circle-outline',
-          title: 'Error al actualizar',
-          message: 'Hubo un error inesperado al actualizar los datos. Inténtalo de nuevo.',
+          title: dict.scan.unexpectedErrorTitle,
+          message: dict.scan.unexpectedErrorBody,
         });
       }
     } finally {
+      unsubscribeInvalidation();
       setProgressMsg('');
       setProgress(null);
       setIsLoading(false);
       isRefreshingRef.current = false;
     }
-  };
+  }, [resyncFromStorage, router]);
 
   // El filtrado por plataformas se hace en los selectores, no al escanear:
   // cambiar los switches en Ajustes surte efecto sin re-escanear nada.
   const readyMovies = useMemo<VisibleMovie[]>(
     () =>
       allMovies
-        .map((movie, watchlistIndex) => ({
+        .map((movie) => ({
           ...movie,
-          matched: matchPlatforms(movie.flatrateProviderIds, userPlatforms),
-          watchlistIndex,
+          matched: matchPlatforms(movie.flatrateProviderIds, userPlatforms, region),
         }))
-        // Sin ordenar: Ready ordena según el criterio que elige el usuario
-        // (movieFilters.sortMovies); ordenar aquí sería trabajo tirado.
-        .filter((movie) => movie.matched.length > 0),
-    [allMovies, userPlatforms]
+        .filter((movie) => movie.matched.length > 0)
+        .sort((a, b) => compareByRating(a, b, language)),
+    [allMovies, userPlatforms, region, language]
   );
 
   const moviesByTmdbId = useMemo(
@@ -412,7 +693,7 @@ export function WatchlistProvider({ children }: { children: ReactNode }) {
       if (entry.date.slice(0, 10) < cutoff) continue;
       const movie = moviesByTmdbId.get(entry.tmdbId);
       if (!movie) continue;
-      const keys = matchPlatforms([entry.providerId], userPlatforms);
+      const keys = matchPlatforms([entry.providerId], userPlatforms, region);
       if (keys.length === 0) continue;
       const group = grouped.get(entry.tmdbId) ?? { platforms: new Set<PlatformKey>(), providerIds: [], date: entry.date };
       keys.forEach((k) => group.platforms.add(k));
@@ -424,11 +705,18 @@ export function WatchlistProvider({ children }: { children: ReactNode }) {
       .map(([tmdbId, group]) => {
         const movie = moviesByTmdbId.get(tmdbId)!;
         // Unión TMDB ∪ JW: TMDB va días por detrás de las novedades.
-        const matched = matchPlatforms([...movie.flatrateProviderIds, ...group.providerIds], userPlatforms);
+        const matched = matchPlatforms(
+          [...movie.flatrateProviderIds, ...group.providerIds],
+          userPlatforms,
+          region
+        );
         return { ...movie, matched, newOn: [...group.platforms], availableFrom: group.date };
       })
-      .sort((a, b) => b.availableFrom.localeCompare(a.availableFrom) || compareByRating(a, b));
-  }, [jwNews, moviesByTmdbId, userPlatforms]);
+      .sort(
+        (a, b) =>
+          b.availableFrom.localeCompare(a.availableFrom) || compareByRating(a, b, language)
+      );
+  }, [jwNews, moviesByTmdbId, userPlatforms, region, language]);
 
   const leavingMovies = useMemo<LeavingMovie[]>(() => {
     if (!jwLeaving) return [];
@@ -442,7 +730,7 @@ export function WatchlistProvider({ children }: { children: ReactNode }) {
       if (day < today || day > horizon) continue;
       const movie = moviesByTmdbId.get(entry.tmdbId);
       if (!movie) continue;
-      const keys = matchPlatforms([entry.providerId], userPlatforms);
+      const keys = matchPlatforms([entry.providerId], userPlatforms, region);
       if (keys.length === 0) continue;
       const group = grouped.get(entry.tmdbId) ?? { providerIds: [], date: entry.date };
       group.providerIds.push(entry.providerId);
@@ -452,39 +740,72 @@ export function WatchlistProvider({ children }: { children: ReactNode }) {
     return [...grouped.entries()]
       .map(([tmdbId, group]) => {
         const movie = moviesByTmdbId.get(tmdbId)!;
-        const matched = matchPlatforms([...movie.flatrateProviderIds, ...group.providerIds], userPlatforms);
+        const matched = matchPlatforms(
+          [...movie.flatrateProviderIds, ...group.providerIds],
+          userPlatforms,
+          region
+        );
         return { ...movie, matched, availableTo: group.date, singlePlatform: matched.length === 1 };
       })
-      .sort((a, b) => a.availableTo.localeCompare(b.availableTo) || compareByRating(a, b));
-  }, [jwLeaving, moviesByTmdbId, userPlatforms]);
+      .sort(
+        (a, b) =>
+          a.availableTo.localeCompare(b.availableTo) || compareByRating(a, b, language)
+      );
+  }, [jwLeaving, moviesByTmdbId, userPlatforms, region, language]);
 
   const isStale =
     lastUpdated !== null && (Date.now() - lastUpdated) / (1000 * 60 * 60 * 24) > STALE_AFTER_DAYS;
   const jwAvailable = jwNews !== null || jwLeaving !== null;
+  const jwStale = jwAvailable && jwFetchFailed;
 
-  const value: WatchlistContextValue = {
-    configured,
-    userPlatforms,
-    allMovies,
-    readyMovies,
-    newsMovies,
-    leavingMovies,
-    lastUpdated,
-    truncated,
-    isStale,
-    isLoading,
-    progress,
-    progressMsg,
-    jwAvailable,
-    jwStale: jwAvailable && jwFetchFailed,
-    jwFetchFailed,
-    refresh,
-    showDialog: setDialog,
-  };
+  const progressValue = useMemo<ScanProgressValue>(
+    () => ({ isLoading, progress, progressMsg }),
+    [isLoading, progress, progressMsg]
+  );
+
+  const value = useMemo<WatchlistContextValue>(
+    () => ({
+      configured,
+      region,
+      userPlatforms,
+      allMovies,
+      readyMovies,
+      newsMovies,
+      leavingMovies,
+      lastUpdated,
+      truncated,
+      isStale,
+      isLoading,
+      jwAvailable,
+      jwStale,
+      jwFetchFailed,
+      refresh,
+      showDialog: setDialog,
+    }),
+    [
+      configured,
+      region,
+      userPlatforms,
+      allMovies,
+      readyMovies,
+      newsMovies,
+      leavingMovies,
+      lastUpdated,
+      truncated,
+      isStale,
+      isLoading,
+      jwAvailable,
+      jwStale,
+      jwFetchFailed,
+      refresh,
+    ]
+  );
 
   return (
     <WatchlistContext.Provider value={value}>
-      {children}
+      <ScanProgressContext.Provider value={progressValue}>
+        {children}
+      </ScanProgressContext.Provider>
       <Portal>
         <Dialog visible={!!dialog} onDismiss={() => setDialog(null)}>
           <Dialog.Icon icon={dialogContent?.icon ?? 'alert-circle-outline'} />
@@ -493,7 +814,7 @@ export function WatchlistProvider({ children }: { children: ReactNode }) {
             <Text variant="bodyMedium">{dialogContent?.message}</Text>
           </Dialog.Content>
           <Dialog.Actions>
-            {(dialogContent?.actions ?? [{ label: 'Entendido' }]).map((action) => (
+            {(dialogContent?.actions ?? [{ label: t.common.understood }]).map((action) => (
               <Button
                 key={action.label}
                 onPress={() => {

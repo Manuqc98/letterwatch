@@ -2,6 +2,7 @@ import { View } from 'react-native';
 import { Redirect, Tabs, useRouter } from 'expo-router';
 import { ActivityIndicator, BottomNavigation, Icon, IconButton, useTheme } from 'react-native-paper';
 import { CommonActions } from '@react-navigation/native';
+import { useLanguage } from '../../src/context/LanguageContext';
 import { WatchlistProvider, useWatchlist } from '../../src/context/WatchlistContext';
 
 export default function TabsLayout() {
@@ -14,6 +15,7 @@ export default function TabsLayout() {
 
 function GuardedTabs() {
   const { configured, newsMovies } = useWatchlist();
+  const { t } = useLanguage();
   const theme = useTheme();
   const router = useRouter();
 
@@ -43,7 +45,7 @@ function GuardedTabs() {
         headerRight: () => (
           <IconButton
             icon="cog-outline"
-            accessibilityLabel="Ajustes"
+            accessibilityLabel={t.nav.settings}
             onPress={() => router.push('/settings')}
             // 48x48dp: touch target mínimo M3 (el default de Paper es 40)
             style={{ width: 48, height: 48 }}
@@ -90,7 +92,7 @@ function GuardedTabs() {
       <Tabs.Screen
         name="news"
         options={{
-          title: 'News',
+          title: t.nav.tabs.news,
           tabBarBadge: newsMovies.length > 0 ? newsMovies.length : undefined,
           tabBarIcon: ({ color, size, focused }) => (
             <Icon source={focused ? 'bell' : 'bell-outline'} size={size} color={color} />
@@ -100,7 +102,7 @@ function GuardedTabs() {
       <Tabs.Screen
         name="watchout"
         options={{
-          title: 'WatchOut',
+          title: t.nav.tabs.watchout,
           tabBarIcon: ({ color, size, focused }) => (
             <Icon source={focused ? 'clock-alert' : 'clock-alert-outline'} size={size} color={color} />
           ),
@@ -109,7 +111,7 @@ function GuardedTabs() {
       <Tabs.Screen
         name="index"
         options={{
-          title: 'Ready to watch',
+          title: t.nav.tabs.ready,
           tabBarIcon: ({ color, size, focused }) => (
             <Icon source={focused ? 'movie-check' : 'movie-check-outline'} size={size} color={color} />
           ),

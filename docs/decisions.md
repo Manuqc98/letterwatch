@@ -4,13 +4,14 @@ Este documento registra las decisiones técnicas clave tomadas durante el desarr
 
 ---
 
-### ADR-001: Scraping en Cliente con Axios y Cheerio en lugar de Backend Intermediario
-* **Estado:** Aceptado
-* **Contexto:** Letterboxd no dispone de una API pública abierta para usuarios de nivel estándar ni permite autenticación OAuth directa para extraer watchlists de terceros. Se requería una forma de obtener las películas de la lista del usuario.
-* **Decisión:** Implementar el scraping directamente en el cliente nativo mediante [axios](https://axios-http.com/) y [cheerio](https://cheerio.js.org/).
+### ADR-001: Scraping en Cliente con Axios y Parser Ligero en lugar de Backend Intermediario
+* **Estado:** Aceptado (actualizado: sustituido Cheerio por parser ligero propio)
+* **Contexto:** Letterboxd no dispone de una API pública abierta para usuarios de nivel estándar ni permite autenticación OAuth directa para extraer watchlists de terceros. Se requería una forma rápida de obtener las películas de la lista sin bloquear el hilo JS de Hermes en móvil.
+* **Decisión:** Implementar el scraping directamente en el cliente nativo mediante [axios](https://axios-http.com/) y un parser ligero por atributos (`data-item-slug` / `data-item-name`) en `src/services/letterboxd.ts`, evitando construir un DOM completo con Cheerio (~50x más rápido y menor tamaño de bundle).
 * **Alternativas descartadas:**
   * *Crear un servidor backend (Node.js / Python / Go / Supabase)*: Añadiría costes de servidor, mantenimiento de infraestructura, gestión de tráfico y posibles bloqueos masivos por IP compartida en Letterboxd. Al hacerlo en cliente, cada usuario realiza peticiones con su propia conexión de datos/Wi-Fi.
-* **Consecuencias:** No funciona en entorno web (`expo start --web`) por restricciones CORS del navegador, pero funciona perfectamente en compilaciones móviles Android e iOS.
+  * *Mantener Cheerio*: Construía el DOM entero de 10 páginas HTML (~1,5 MB) en JS móvil para leer únicamente 2 atributos por película.
+* **Consecuencias:** No funciona en entorno web (`expo start --web`) por restricciones CORS del navegador, pero funciona con gran velocidad en compilaciones móviles Android e iOS.
 
 ---
 
@@ -80,3 +81,13 @@ Este documento registra las decisiones técnicas clave tomadas durante el desarr
   * Almacenar la clave de forma privada y local en `@letterwatch_tmdb_api_key`. `StorageService` es su única dueña (con espejo en memoria) y `TMDBService` la lee de ahí en cada petición.
   * Exigir confirmación mediante un pop-up modal antes de permitir editar el usuario de Letterboxd (advirtiendo de que el feed se vaciará hasta actualizar) o la clave de TMDB.
 * **Justificación:** Garantiza autonomía completa para cualquier usuario que instale el APK, previene modificaciones accidentales de credenciales y asegura que no se mezclen datos cacheados entre usuarios distintos.
+
+---
+
+### ADR-009: Internacionalización Tipada Sin Dependencias y Soporte Multi-Región Europeo
+* **Estado:** Aceptado
+* **Contexto:** Se requería soportar 5 idiomas (`es`, `en`, `fr`, `de`, `ru`) con garantía estricta de que no se cuelen textos de otro idioma, y permitir cambiar la región de disponibilidad de TMDB y JustWatch entre los principales países de Europa.
+* **Decisión:**
+  * Implementar un sistema i18n propio y fuertemente tipado (`src/i18n/types.ts`, `translations.ts`, `format.ts` y `LanguageContext.tsx`) sin dependencias nativas adicionales, cubriendo toda la UI, pluralización (incluidas las 3 formas eslavas en ruso), géneros TMDB, nombres de países y formateo de fechas/números/duraciones.
+  * Parametrizar la región (`RegionCode`, 21 países europeos) en `StorageService`, `TMDBService`, `JustWatchService`, `CachedData` y `PLATFORMS` (incorporando los `provider_id` y `jwPackages` específicos por país, como `9`/`amp` para Amazon Prime Video en `GB`/`DE`/`AT`).
+* **Justificación:** TypeScript garantiza paridad completa de claves en compilación, elimina riesgos de enlaces nativos en Expo SDK 54, mantiene la app ligera y permite cambiar de país manteniendo el escaneo incremental rápido (reutilizando `tmdbId` y metadatos locales).

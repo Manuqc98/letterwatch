@@ -37,26 +37,21 @@ El escaneo de disponibilidad se dispara cuando el usuario presiona el botón flo
 1. **Comprobación de API Key:**
    * Lee la clave con `StorageService.getTmdbApiKey()` (espejo en memoria; solo cae al `.env` en builds `__DEV__`). Si no hay clave, lanza `TmdbError('NOT_CONFIGURED')`: diálogo con acceso a Ajustes y aborta.
    * Si TMDB responde `401` durante el escaneo (`TMDBService` lo convierte en `TmdbError('INVALID_KEY')`), se aborta entero (no se persiste nada), la vista se resincroniza con lo persistido y se muestra el diálogo "API Key no válida" con acceso a Ajustes. Si la clave se cambió en Ajustes durante el escaneo, ese `401` es de la anterior y no se muestra.
-2. **Lanzamiento Asíncrono de JustWatch:**
-   * Las peticiones a JustWatch (`getNewOnPlatforms` y `getLeavingSoon`) se disparan de inmediato en paralelo al escaneo de Letterboxd, evitando tiempos de espera en serie. Se capturan errores individualmente para permitir degradación suave.
-3. **Scraping de Letterboxd ([LetterboxdService](file:///home/manuqc98/reposPersonales/letterwatch/src/services/letterboxd.ts)):**
-   * Descarga la primera página HTML con Axios (simulando User-Agent de navegador).
-   * Parsea con Cheerio los elementos `li.griditem div.react-component[data-item-slug]` extrayendo `id` (slug de la película), `title` y `year`.
-   * Detecta el total de páginas. Si hay más de una, descarga concurrentemente las páginas restantes en bloques de 5 (`PAGE_CONCURRENCY`), hasta un máximo de 10 páginas (280 títulos).
-4. **Sembrado y Renderizado Progresivo:**
-   * Compara los títulos de la watchlist descargada con la lista existente en memoria (`previousById`).
-   * Las películas que ya estaban analizadas se conservan de inmediato para que la interfaz muestre resultados sin parpadeos mientras continúa el escaneo.
-5. **Cruce con TMDB por Lotes ([TMDBService](file:///home/manuqc98/reposPersonales/letterwatch/src/services/tmdb.ts)):**
-   * Procesa la lista en lotes de 20 películas (`BATCH_SIZE = 20`).
-   * **Búsqueda Incremental:** Si la película ya tiene `tmdbId` de escaneos anteriores, **se salta la búsqueda** por nombre. Si es nueva, consulta `/search/movie`.
-   * **Detalles en Petición Única:** Con el `tmdbId`, consulta `/movie/{id}?append_to_response=watch/providers` para obtener en una sola llamada los proveedores flatrate para `ES`, la nota del público (`vote_average`), el póster, los géneros, la duración (`runtime`) y el idioma original (`original_language`).
-   * **Control de Rate Limit:** El servicio reintenta automáticamente una vez si TMDB responde con código HTTP 429 respetando el header `Retry-After`.
-   * **Timeout:** Cada petición a TMDB tiene un timeout de 10 s (`TIMEOUT_MS`). Al vencer cuenta como fallo de esa película (conserva su dato anterior), así una conexión colgada no bloquea el escaneo.
-   * Tras procesar cada lote, se actualiza el estado `setAllMovies` (preservando el orden original de la watchlist de Letterboxd) y `progress`, alimentando la barra de progreso en vivo.
-6. **Resolución de JustWatch y Protección de Epoch:**
-   * Se espera el resultado de las promesas de JustWatch.
-   * Se compara el usuario actual y el `cacheEpoch` de [StorageService](file:///home/manuqc98/reposPersonales/letterwatch/src/services/storage.ts). Si el usuario cerró sesión o cambió de cuenta en Ajustes durante el escaneo, los resultados se descartan, no se guardan en disco y la vista se resincroniza con lo que haya en disco (`resyncFromStorage`). El `cacheEpoch` también se comprueba tras cada lote, para cortar antes el escaneo invalidado, y antes de mostrar cualquier diálogo de error: los errores de un escaneo invalidado son del usuario anterior y no se muestran.
-   * Si todo es correcto, se actualiza el estado y se persiste en AsyncStorage mediante `StorageService.setCache()`.
+2. **Lanzamiento Asíncrono de JustWatch (con TTL de 6 h e incremental):**
+   * Si la caché de JustWatch tiene menos de 6 horas (`jwTimestamp`), se reutiliza directamente sin consultas de red. En caso contrario, `getNewOnPlatforms` (pidiendo solo los días desde el último fetch + 2 de margen, con concurrencia acotada a 5) y `getLeavingSoon` se lanzan en paralelo al escaneo principal.
+3. **Scraping Ligero de Letterboxd en Streaming ([LetterboxdService](../src/services/letterboxd.ts)):**
+   * Descarga la página 1 con Axios (`timeout: 12s`, `AbortSignal` y reintento único ante `429`/timeout).
+   * Extrae `data-item-slug`, `data-item-name` y paginación mediante parser ligero sin DOM (~50x más rápido que Cheerio en Hermes).
+   * Descarga las páginas restantes en lotes paralelos de 6 (`PAGE_CONCURRENCY = 6`, tope 10 páginas / 280 títulos) entregando cada página por callback `onPage` en cuanto llega.
+4. **Pipeline y Pool Continuo contra TMDB ([TMDBService](../src/services/tmdb.ts)):**
+   * En cuanto llega la página 1 de Letterboxd, un **pool continuo de 24 workers** (`TMDB_CONCURRENCY = 24`) empieza a procesar la cola sin barreras por lote.
+   * **Búsqueda Incremental con Fallback ±1 año:** Si ya tiene `tmdbId`, se salta `/search/movie`. Si es nueva y no coincide por año exacto (p. ej. estreno en festival vs comercial), reintenta sin año aceptando coincidencia a `±1 año`.
+   * **Llamada Ligera vs Completa:** Si los metadatos (`posterUrl` en `w342`, `genreIds`, `runtime`, `voteAverage`) tienen menos de 14 días (`metaUpdatedAt`), consulta únicamente `/movie/{id}/watch/providers` (~1 KB). En caso contrario o para títulos nuevos, consulta `/movie/{id}?append_to_response=watch/providers`.
+   * **Actualizaciones Throttled y Progreso Separado:** El grid se refresca de forma progresiva cada ~400 ms y el progreso vive en `ScanProgressContext` (solo re-renderiza `ProgressCard`, nunca las cuadrículas).
+   * **Control de Rate Limit y Cancelación:** Reintenta una vez ante HTTP 429 respetando `Retry-After` y respeta `timeout: 10s`. Un `AbortController` suscrito a `StorageService.onScanInvalidated()` aborta al instante todas las peticiones en vuelo si el usuario cambia de cuenta o borra datos.
+5. **Resolución de JustWatch y Protección de Epoch:**
+   * Nada más terminar TMDB, se actualiza de inmediato el feed `Ready to watch` en memoria. Si JustWatch aún no ha resuelto, se espera su resolución antes de persistir el bloque final en `AsyncStorage` (actualizando también el espejo `cacheMirror`).
+   * Se valida `username` y `cacheEpoch` antes de escribir en disco o mostrar diálogos de error.
 
 ```mermaid
 sequenceDiagram
@@ -141,9 +136,12 @@ Implementado en [app/settings.tsx](file:///home/manuqc98/reposPersonales/letterw
   2. Se abre el diálogo modal con aviso informativo, campo para pegar la nueva clave (con ver/ocultar) y enlace directo a `themoviedb.org`.
   3. Al pulsar *"Validar y Guardar"*, se comprueba la clave con `TMDBService.checkKey(...)` (compartido con el onboarding): si tiene forma de "API Read Access Token" (v4, JWT `eyJ…`) avisa de que hay que copiar la "API Key" (v3); si no, la valida en vivo contra `/authentication`. Si es válida, se persiste con `StorageService.setTmdbApiKey(...)`, que actualiza también el espejo en memoria del que leen las peticiones del escaneo. Si hay un fallo de red o timeout, avisa de comprobar la conexión sin tachar la clave de inválida.
   4. Las filas de usuario y clave están deshabilitadas (y muestran "Cargando…") hasta leer el almacenamiento: así los diálogos nunca comparan contra valores vacíos.
+* **Selección de Idioma y Región ([app/settings.tsx](file:///home/manuqc98/reposPersonales/letterwatch/app/settings.tsx) y [app/onboarding.tsx](file:///home/manuqc98/reposPersonales/letterwatch/app/onboarding.tsx)):**
+  * **Idioma (`@letterwatch_language`):** Disponible en `es`, `en`, `fr`, `de` y `ru` (con detección inicial del idioma del dispositivo). Cambiarlo en `LanguageContext` actualiza instantáneamente toda la interfaz, formatos de fecha/número/duración, géneros y el parámetro `language` enviado a TMDB/JustWatch.
+  * **Región (`@letterwatch_region`):** Permite elegir entre 21 países europeos (`ES` por defecto). Al cambiar de región se ejecuta `StorageService.invalidateScans()`, la lista de plataformas se adapta al país elegido y la caché de la región previa deja de mostrarse hasta pulsar *Actualizar* (reutilizando los `tmdbId` y metadatos locales del mismo usuario para agilizar la consulta de `/watch/providers`).
 * **Autoguardado de Plataformas:** Cada conmutación de switch guarda inmediatamente la nueva configuración en `AsyncStorage` mediante `StorageService.setPlatforms`. No existe botón "Guardar".
-* **Invariante Mínimo:** Se valida que el usuario no pueda desactivar la última plataforma activa (muestra un aviso en `SnackbarProvider`).
+* **Invariante Mínimo:** Se valida que el usuario no pueda desactivar la última plataforma activa disponible en la región seleccionada (muestra un aviso en `SnackbarProvider`).
 * **Borrado de Datos y Reset Completo:**
-  * Al confirmar el diálogo "Borrar todo", ejecuta `StorageService.clearAll()` (limpia usuario, plataformas, caché y API key). Solo si el borrado tiene éxito se anula la clave en memoria y se navega; si falla, avisa con un `Snackbar` y se queda en Ajustes.
+  * Al confirmar el diálogo "Borrar todo", ejecuta `StorageService.clearAll()` (limpia usuario, plataformas, región, caché y API key, manteniendo el idioma elegido por el usuario). Solo si el borrado tiene éxito se anula la clave en memoria y se navega; si falla, avisa con un `Snackbar` y se queda en Ajustes.
   * Incrementa internamente `cacheEpoch`, invalidando cualquier proceso de escaneo asíncrono que estuviese en curso.
   * Ejecuta `router.dismissAll()` y `router.replace('/onboarding')` para vaciar el historial de navegación e impedir volver atrás a vistas con datos eliminados.

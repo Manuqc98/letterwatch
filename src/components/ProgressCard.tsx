@@ -1,11 +1,11 @@
 import { ProgressBar, Surface, Text, useTheme } from 'react-native-paper';
-import { useWatchlist } from '../context/WatchlistContext';
+import { useScanProgress } from '../context/WatchlistContext';
 import { Radius, Spacing } from '../constants/theme';
 
 // Tarjeta de progreso del escaneo (se pinta en la cabecera de los 3 tabs).
 export function ProgressCard() {
   const theme = useTheme();
-  const { isLoading, progress, progressMsg } = useWatchlist();
+  const { isLoading, progress, progressMsg } = useScanProgress();
   if (!isLoading) return null;
   return (
     <Surface

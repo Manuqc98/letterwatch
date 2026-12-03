@@ -1,55 +1,73 @@
 import { useEffect, useRef, useState } from 'react';
-import { ScrollView } from 'react-native';
-import { Button, HelperText, Text, TextInput, useTheme } from 'react-native-paper';
+import { ScrollView, View } from 'react-native';
+import { Button, HelperText, List, Surface, Text, TextInput, useTheme } from 'react-native-paper';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { StorageService } from '../src/services/storage';
-import { TMDBService } from '../src/services/tmdb';
-import { DEFAULT_PLATFORMS, PlatformKey } from '../src/constants/platforms';
+import { TMDBService, type TmdbKeyCheckError } from '../src/services/tmdb';
+import {
+  DEFAULT_PLATFORMS,
+  hasActivePlatformInRegion,
+  PlatformKey,
+} from '../src/constants/platforms';
+import { DEFAULT_REGION, REGION_FLAGS, type RegionCode } from '../src/constants/regions';
 import { Radius, Spacing } from '../src/constants/theme';
 import { PlatformList } from '../src/components/PlatformList';
 import { ApiKeyInput } from '../src/components/ApiKeyInput';
+import { LanguagePickerDialog } from '../src/components/LanguagePickerDialog';
+import { RegionPickerDialog } from '../src/components/RegionPickerDialog';
 import { useSnackbar } from '../src/components/SnackbarProvider';
+import { useLanguage } from '../src/context/LanguageContext';
+import { LANGUAGE_META, type LanguageCode } from '../src/i18n/types';
+
+type KeyErrorType = TmdbKeyCheckError | 'EMPTY';
 
 export default function Onboarding() {
   const router = useRouter();
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const showSnackbar = useSnackbar();
+  const { language, setLanguage, t } = useLanguage();
   const [username, setUsername] = useState('');
   const [apiKey, setApiKey] = useState('');
+  const [region, setRegion] = useState<RegionCode>(DEFAULT_REGION);
+  const [regionTouched, setRegionTouched] = useState(false);
   const [platforms, setPlatforms] = useState<Record<PlatformKey, boolean>>(DEFAULT_PLATFORMS);
   const [userError, setUserError] = useState(false);
-  const [keyErrorMsg, setKeyErrorMsg] = useState<string | null>(null);
+  const [keyError, setKeyError] = useState<KeyErrorType | null>(null);
   const [platformError, setPlatformError] = useState(false);
   const [isValidating, setIsValidating] = useState(false);
+  const [langDialogVisible, setLangDialogVisible] = useState(false);
+  const [regionDialogVisible, setRegionDialogVisible] = useState(false);
   const scrollRef = useRef<ScrollView>(null);
   // Posición (dentro del scroll) de cada sección, para llevar al usuario
   // al campo con error en vez de a un offset fijo.
   const sectionY = useRef({ user: 0, key: 0 });
 
   // Precarga lo que ya hubiera guardado (p. ej. un usuario de una versión
-  // sin clave de TMDB): incluidas sus plataformas, para no pisarlas con los
-  // defaults al guardar. Solo rellena lo que el usuario aún no ha tocado.
+  // sin clave de TMDB): incluidas sus plataformas y región, para no pisarlas
+  // con los defaults al guardar. Solo rellena lo que el usuario aún no ha tocado.
   useEffect(() => {
     async function loadExisting() {
       try {
-        const [storedUser, storedKey, storedPlatforms] = await Promise.all([
+        const [storedUser, storedKey, storedPlatforms, storedRegion] = await Promise.all([
           StorageService.getUsername(),
           StorageService.getTmdbApiKey(),
           StorageService.getPlatforms(),
+          StorageService.getRegion(),
         ]);
         if (storedUser) setUsername((prev) => prev || storedUser);
         if (storedKey) setApiKey((prev) => prev || storedKey);
-        // togglePlatform crea un objeto nuevo: seguir siendo DEFAULT_PLATFORMS
-        // significa que no se ha tocado ningún switch.
-        if (storedPlatforms) setPlatforms((prev) => (prev === DEFAULT_PLATFORMS ? storedPlatforms : prev));
+        if (storedPlatforms) {
+          setPlatforms((prev) => (prev === DEFAULT_PLATFORMS ? storedPlatforms : prev));
+        }
+        if (storedRegion && !regionTouched) setRegion(storedRegion);
       } catch (e) {
-        console.error('Error cargando datos guardados:', e);
+        console.error('Error loading saved data:', e);
       }
     }
     loadExisting();
-  }, []);
+  }, [regionTouched]);
 
   const scrollToSection = (section: 'user' | 'key') => {
     // El paddingTop del contenido incluye el inset superior: se descuenta
@@ -63,15 +81,38 @@ export default function Onboarding() {
     setPlatforms((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
+  const handleSelectLanguage = (next: LanguageCode) => {
+    setLangDialogVisible(false);
+    setLanguage(next).catch((e) => console.error('Error saving language:', e));
+  };
+
+  const handleSelectRegion = (next: RegionCode) => {
+    setRegionTouched(true);
+    setRegion(next);
+    setPlatformError(false);
+    setRegionDialogVisible(false);
+  };
+
+  const keyErrorMsg =
+    keyError === 'EMPTY'
+      ? t.tmdbErrors.emptyOnboarding
+      : keyError === 'V4_TOKEN'
+        ? t.tmdbErrors.v4Token
+        : keyError === 'INVALID_KEY'
+          ? t.tmdbErrors.invalidKey
+          : keyError === 'NETWORK'
+            ? t.tmdbErrors.network
+            : null;
+
   const handleSave = async () => {
     const trimmedUser = username.trim();
     const trimmedKey = apiKey.trim();
     const userMissing = !trimmedUser;
     const keyMissing = !trimmedKey;
-    const platformMissing = !Object.values(platforms).some((v) => v);
+    const platformMissing = !hasActivePlatformInRegion(platforms, region);
 
     if (userMissing) setUserError(true);
-    if (keyMissing) setKeyErrorMsg('Introduce tu API Key de TMDB');
+    if (keyMissing) setKeyError('EMPTY');
     if (platformMissing) setPlatformError(true);
 
     if (userMissing || keyMissing || platformMissing) {
@@ -83,20 +124,20 @@ export default function Onboarding() {
     }
 
     setIsValidating(true);
-    setKeyErrorMsg(null);
+    setKeyError(null);
     try {
       const keyProblem = await TMDBService.checkKey(trimmedKey);
       if (keyProblem) {
-        setKeyErrorMsg(keyProblem);
+        setKeyError(keyProblem);
         scrollToSection('key');
         return;
       }
 
       try {
-        await StorageService.saveSetup(trimmedUser, trimmedKey, platforms);
+        await StorageService.saveSetup(trimmedUser, trimmedKey, platforms, region);
       } catch (e) {
-        console.error('Error guardando la configuración:', e);
-        showSnackbar('No se pudo guardar la configuración. Inténtalo de nuevo.');
+        console.error('Error saving setup:', e);
+        showSnackbar(t.onboarding.saveError);
         return;
       }
 
@@ -116,19 +157,31 @@ export default function Onboarding() {
       automaticallyAdjustKeyboardInsets
       contentContainerStyle={{
         padding: Spacing.lg,
-        paddingTop: insets.top + Spacing.lg,
+        paddingTop: insets.top + Spacing.md,
         paddingBottom: insets.bottom + Spacing.xl,
         gap: Spacing.sm,
       }}
     >
-      <Text variant="displaySmall" style={{ marginTop: Spacing.lg }}>
-        Bienvenido a LetterWatch
+      <View style={{ alignItems: 'flex-end' }}>
+        <Button
+          mode="contained-tonal"
+          icon="translate"
+          compact
+          onPress={() => setLangDialogVisible(true)}
+          style={{ borderRadius: Radius.xl }}
+        >
+          {`${LANGUAGE_META[language].flag} ${t.languageNames[language]}`}
+        </Button>
+      </View>
+
+      <Text variant="displaySmall" style={{ marginTop: Spacing.xs }}>
+        {t.onboarding.title}
       </Text>
       <Text
         variant="bodyLarge"
-        style={{ color: theme.colors.onSurfaceVariant, marginBottom: Spacing.lg }}
+        style={{ color: theme.colors.onSurfaceVariant, marginBottom: Spacing.md }}
       >
-        Encuentra qué películas de tu watchlist están incluidas en tus plataformas de streaming.
+        {t.onboarding.subtitle}
       </Text>
 
       <Text
@@ -138,12 +191,12 @@ export default function Onboarding() {
           sectionY.current.user = e.nativeEvent.layout.y;
         }}
       >
-        1. Tu cuenta de Letterboxd
+        {t.onboarding.stepUser}
       </Text>
       <TextInput
         mode="outlined"
-        label="Usuario de Letterboxd"
-        placeholder="Tu usuario de Letterboxd"
+        label={t.onboarding.usernameLabel}
+        placeholder={t.onboarding.usernamePlaceholder}
         value={username}
         onChangeText={(text) => {
           setUserError(false);
@@ -156,7 +209,7 @@ export default function Onboarding() {
         outlineStyle={{ borderRadius: Radius.md }}
       />
       <HelperText type="error" visible={userError}>
-        Introduce tu usuario de Letterboxd
+        {t.onboarding.usernameError}
       </HelperText>
 
       <Text
@@ -166,27 +219,47 @@ export default function Onboarding() {
           sectionY.current.key = e.nativeEvent.layout.y;
         }}
       >
-        2. API Key de The Movie Database (TMDB)
+        {t.onboarding.stepKey}
       </Text>
       <ApiKeyInput
-        label="API Key de TMDB (v3 auth)"
-        placeholder="p. ej. a1b2c3d4e5f6..."
+        label={t.onboarding.keyLabel}
+        placeholder={t.onboarding.keyPlaceholder}
         value={apiKey}
         onChangeText={(text) => {
-          setKeyErrorMsg(null);
+          setKeyError(null);
           setApiKey(text);
         }}
         errorMsg={keyErrorMsg}
-        hint="Necesaria para consultar disponibilidad y carátulas de streaming."
-        linkLabel="¿Cómo consigo mi clave gratuita de TMDB?"
+        hint={t.onboarding.keyHint}
+        linkLabel={t.onboarding.keyLink}
       />
 
       <Text variant="titleMedium" style={{ marginTop: Spacing.md }}>
-        3. Tus plataformas de streaming
+        {t.onboarding.stepRegion}
       </Text>
-      <PlatformList platforms={platforms} onToggle={togglePlatform} />
+      <Surface
+        mode="flat"
+        style={{
+          borderRadius: Radius.xl,
+          overflow: 'hidden',
+          backgroundColor: theme.colors.elevation.level1,
+        }}
+      >
+        <List.Item
+          title={`${REGION_FLAGS[region]}  ${t.regions[region]} (${region})`}
+          description={t.onboarding.regionDescription}
+          left={(props) => <List.Icon {...props} icon="earth" />}
+          right={(props) => <List.Icon {...props} icon="chevron-right" />}
+          onPress={() => setRegionDialogVisible(true)}
+        />
+      </Surface>
+
+      <Text variant="titleMedium" style={{ marginTop: Spacing.md }}>
+        {t.onboarding.stepPlatforms}
+      </Text>
+      <PlatformList platforms={platforms} region={region} onToggle={togglePlatform} />
       <HelperText type="error" visible={platformError}>
-        Selecciona al menos una plataforma
+        {t.onboarding.platformError}
       </HelperText>
 
       <Button
@@ -199,8 +272,22 @@ export default function Onboarding() {
         labelStyle={{ fontSize: 16 }}
         style={{ borderRadius: Radius.xl, marginTop: Spacing.md }}
       >
-        {isValidating ? 'Validando clave…' : 'Empezar'}
+        {isValidating ? t.onboarding.validating : t.onboarding.start}
       </Button>
+
+      <LanguagePickerDialog
+        visible={langDialogVisible}
+        selected={language}
+        onSelect={handleSelectLanguage}
+        onDismiss={() => setLangDialogVisible(false)}
+      />
+
+      <RegionPickerDialog
+        visible={regionDialogVisible}
+        selected={region}
+        onSelect={handleSelectRegion}
+        onDismiss={() => setRegionDialogVisible(false)}
+      />
     </ScrollView>
   );
 }

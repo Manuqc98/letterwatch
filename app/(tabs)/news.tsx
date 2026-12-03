@@ -1,5 +1,6 @@
 import { View } from 'react-native';
 import { Text, useTheme } from 'react-native-paper';
+import { useLanguage } from '../../src/context/LanguageContext';
 import { useWatchlist, fmtDay, NewsMovie } from '../../src/context/WatchlistContext';
 import { MovieGrid } from '../../src/components/MovieGrid';
 import { NoticeCard } from '../../src/components/NoticeCard';
@@ -10,17 +11,18 @@ import { Spacing } from '../../src/constants/theme';
 
 export default function News() {
   const theme = useTheme();
+  const { language, t } = useLanguage();
   const { newsMovies, jwAvailable, jwStale, jwFetchFailed, isLoading } = useWatchlist();
 
   const listHeader = (
     <View style={{ gap: Spacing.sm, marginBottom: Spacing.md }}>
       <Text variant="bodyMedium" style={{ marginTop: Spacing.sm, color: theme.colors.onSurfaceVariant }}>
-        Películas de tu watchlist añadidas a tus plataformas en los últimos 14 días.
+        {t.news.header}
       </Text>
       {jwStale && (
         <NoticeCard
           icon="cloud-alert"
-          text="No se pudieron actualizar las novedades; se muestran los últimos datos disponibles."
+          text={t.news.staleNotice}
           tone="secondary"
         />
       )}
@@ -31,18 +33,14 @@ export default function News() {
   const listEmpty = isLoading ? null : !jwAvailable ? (
     <EmptyState
       icon="bell-outline"
-      title="Sin datos de novedades"
-      body={
-        jwFetchFailed
-          ? 'La fuente de novedades no está disponible ahora mismo. Vuelve a intentarlo más tarde.'
-          : 'Pulsa Actualizar para consultar las novedades de tus plataformas.'
-      }
+      title={t.news.noDataTitle}
+      body={jwFetchFailed ? t.news.noDataFailedBody : t.news.noDataInitialBody}
     />
   ) : (
     <EmptyState
       icon="bell-outline"
-      title="Sin novedades"
-      body="Ninguna película de tu watchlist ha llegado a tus plataformas en los últimos días."
+      title={t.news.emptyTitle}
+      body={t.news.emptyBody}
     />
   );
 
@@ -52,7 +50,10 @@ export default function News() {
         movies={newsMovies}
         listHeader={listHeader}
         listEmpty={listEmpty}
-        getSubtitle={(movie) => ({ text: `desde ${fmtDay(movie.availableFrom)}`, tone: 'primary' })}
+        getSubtitle={(movie) => ({
+          text: t.news.sinceDate(fmtDay(movie.availableFrom, language)),
+          tone: 'primary',
+        })}
       />
       <ScanFab />
     </View>

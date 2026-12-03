@@ -10,8 +10,10 @@ Este documento reúne las restricciones de diseño, comportamientos no evidentes
    * Letterboxd no cuenta con una API pública abierta para desarrolladores individuales. La extracción se realiza mediante scraping HTML del DOM público (`https://letterboxd.com/{user}/watchlist/page/{n}/`).
    * **Tope de 280 películas:** Se analizan como máximo 10 páginas (28 páginas por película = 280 títulos). Si el usuario tiene una watchlist superior, la aplicación procesa únicamente las primeras 280 y muestra un aviso visual de lista truncada (`truncated: true`).
    * **Listas privadas:** No se puede acceder a watchlists privadas o cuentas protegidas.
-2. **Región fijada a España (`ES`):**
-   * Toda la lógica de proveedores de TMDB (`watch/providers` con región `ES`) y JustWatch está cableada al catálogo español. No hay selector de país ni soporte multi-región internacional en la versión actual.
+2. **Región configurable entre 21 países de Europa:**
+   * La disponibilidad de TMDB (`watch/providers`) y JustWatch soporta los 21 principales países europeos (`ES`, `GB`, `FR`, `DE`, `IT`, `PT`, `NL`, `BE`, `AT`, `CH`, `IE`, `SE`, `NO`, `DK`, `FI`, `PL`, `CZ`, `GR`, `RO`, `HU`, `RU`), con España (`ES`) como valor por defecto para retrocompatibilidad. Regiones fuera de Europa (p. ej. `US`, `LATAM`) no están incluidas en el selector actual.
+   * **Gotcha multi-región en proveedores:** Algunos servicios cambian de `provider_id` en TMDB y de `shortName` en JustWatch según el país (p. ej. Amazon Prime Video es `119`/`prv` en `ES`/`FR`/`IT` pero `9`/`amp` en `GB`/`DE`/`AT`). `src/constants/platforms.ts` agrupa todos los IDs equivalentes y filtra las plataformas visibles según la región activa.
+   * **Caché ligada a usuario y región:** `CachedData` persiste `region`. Si el usuario cambia de país en Ajustes, la vista se vacía hasta pulsar *Actualizar* (para no mostrar disponibilidad del país anterior), pero durante el siguiente escaneo se reutilizan los `tmdbId` y metadatos frescos en disco del mismo usuario para consultar únicamente `/watch/providers` (~1 KB) de la nueva región.
 3. **Incompatibilidad con Web (`expo start --web`):**
    * Las peticiones HTTP realizadas directamente desde el navegador web hacia `letterboxd.com` son bloqueadas por políticas de **CORS**. La aplicación está concebida exclusivamente para entornos nativos móviles (Android / iOS con Expo Go o compilación nativa EAS).
 4. **Exclusivo para Películas:**
@@ -52,12 +54,10 @@ Este documento reúne las restricciones de diseño, comportamientos no evidentes
 
 ## 3. Deuda Técnica
 
-1. **Script innecesario `scripts/reset-project.js`:**
-   * Es un archivo residual del template original de Expo. No tiene uso en la aplicación y puede ser eliminado en futuras limpiezas sin afectar a la funcionalidad.
-2. **Fragilidad de Selectores HTML en Letterboxd:**
-   * El scraper depende de que Letterboxd mantenga la clase `li.griditem div.react-component[data-item-slug]` y los atributos `data-item-name`. Si Letterboxd rediseña su frontend o implementa un challenge anti-bot (Cloudflare Turnstile), el servicio dejará de extraer datos.
-3. **Caché en JSON monobloque:**
-   * Toda la lista de películas cacheadas se almacena serializada en una única entrada de `AsyncStorage` (`@letterwatch_cache`). Para 280 películas el tamaño es pequeño (< 100 KB), pero un modelo relacional (SQLite con `expo-sqlite`) sería más robusto si el volumen aumentara.
+1. **Fragilidad de Selectores HTML en Letterboxd:**
+   * El scraper ligero depende de que Letterboxd mantenga `div.react-component` con los atributos `data-item-slug` y `data-item-name` (y la clase `paginate-page`). Si Letterboxd rediseña su frontend o implementa un challenge anti-bot (Cloudflare Turnstile), el servicio dejará de extraer datos.
+2. **Caché en JSON monobloque:**
+   * Toda la lista de películas cacheadas se almacena serializada en una única entrada de `AsyncStorage` (`@letterwatch_cache`, con espejo en memoria `cacheMirror`). Para 280 películas el tamaño es pequeño (< 100 KB), pero un modelo relacional (SQLite con `expo-sqlite`) sería más robusto si el volumen aumentara.
 
 ---
 

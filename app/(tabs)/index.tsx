@@ -2,6 +2,7 @@ import { useCallback, useDeferredValue, useMemo, useState } from 'react';
 import { View } from 'react-native';
 import { IconButton, Searchbar, Text, useTheme } from 'react-native-paper';
 import { useRouter } from 'expo-router';
+import { useLanguage } from '../../src/context/LanguageContext';
 import { useWatchlist, type VisibleMovie } from '../../src/context/WatchlistContext';
 import { STALE_AFTER_DAYS } from '../../src/services/storage';
 import { MovieGrid } from '../../src/components/MovieGrid';
@@ -11,6 +12,7 @@ import { EmptyState } from '../../src/components/EmptyState';
 import { ProgressCard } from '../../src/components/ProgressCard';
 import { ScanFab } from '../../src/components/ScanFab';
 import { Spacing } from '../../src/constants/theme';
+import { formatLocalizedDate, formatRegionLabel } from '../../src/i18n/format';
 import {
   buildSearchIndex,
   countActiveFilters,
@@ -39,7 +41,9 @@ function toggleInSet<T>(set: Set<T>, value: T): Set<T> {
 export default function ReadyToWatch() {
   const theme = useTheme();
   const router = useRouter();
-  const { readyMovies, allMovies, lastUpdated, truncated, isStale, isLoading } = useWatchlist();
+  const { language, t } = useLanguage();
+  const { readyMovies, allMovies, region, lastUpdated, truncated, isStale, isLoading } =
+    useWatchlist();
   // Filtros y ordenación rápidos de sesión (no se persisten).
   const [filters, setFilters] = useState<MovieFilterState>(createEmptyFilters);
   const [query, setQuery] = useState('');
@@ -49,7 +53,10 @@ export default function ReadyToWatch() {
   // diferida, en un render de baja prioridad que no frena el teclado.
   const deferredQuery = useDeferredValue(query);
 
-  const options = useMemo(() => extractAvailableOptions(readyMovies), [readyMovies]);
+  const options = useMemo(
+    () => extractAvailableOptions(readyMovies, language),
+    [readyMovies, language]
+  );
   const searchIndex = useMemo(() => buildSearchIndex(readyMovies), [readyMovies]);
 
   // Interseca selecciones con lo disponible para evitar filtros fantasma tras re-escanear.
@@ -58,7 +65,10 @@ export default function ReadyToWatch() {
 
   // Primero se ordena y después se filtra (el filtro conserva el orden):
   // teclear en el buscador o tocar un filtro no reordena la lista.
-  const sortedMovies = useMemo(() => sortMovies(readyMovies, sort), [readyMovies, sort]);
+  const sortedMovies = useMemo(
+    () => sortMovies(readyMovies, sort, language),
+    [readyMovies, sort, language]
+  );
   const displayedMovies = useMemo(
     () => filterMovies(sortedMovies, activeFilters, deferredQuery, searchIndex),
     [sortedMovies, activeFilters, deferredQuery, searchIndex]
@@ -72,13 +82,17 @@ export default function ReadyToWatch() {
     if (!needGenre && !needRuntime) return null;
 
     const label =
-      needGenre && needRuntime ? 'género ni duración' : needGenre ? 'género' : 'duración';
+      needGenre && needRuntime
+        ? t.ready.legacyMissingBoth
+        : needGenre
+          ? t.ready.legacyMissingGenre
+          : t.ready.legacyMissingRuntime;
     const count = readyMovies.filter(
       (m) => (needGenre && m.genreIds === undefined) || (needRuntime && m.runtime === undefined)
     ).length;
 
     return { count, label };
-  }, [activeFilters, sort.field, options, readyMovies]);
+  }, [activeFilters, sort.field, options, readyMovies, t]);
 
   const handleSelectSort = useCallback((field: SortField) => {
     setSort((prev) => {
@@ -122,12 +136,15 @@ export default function ReadyToWatch() {
     return (movie: VisibleMovie) => {
       const parts: string[] = [];
       if (showYearHint && movie.year) parts.push(movie.year);
-      if (showRuntimeHint && movie.runtime != null) parts.push(formatRuntime(movie.runtime));
+      if (showRuntimeHint && movie.runtime != null) {
+        parts.push(formatRuntime(movie.runtime, language));
+      }
       return parts.length > 0 ? { text: parts.join(' · '), tone: 'muted' as const } : undefined;
     };
-  }, [showRuntimeHint, showYearHint]);
+  }, [showRuntimeHint, showYearHint, language]);
 
   const showSearchBar = searchOpen && readyMovies.length > 0;
+  const regionLabel = formatRegionLabel(region, language);
 
   const listHeader = (
     <View style={{ gap: Spacing.sm, marginBottom: Spacing.md }}>
@@ -143,25 +160,27 @@ export default function ReadyToWatch() {
         <View style={{ flex: 1 }}>
           {lastUpdated ? (
             <>
-              <Text variant="headlineSmall">
-                {displayedMovies.length} {displayedMovies.length === 1 ? 'disponible' : 'disponibles'}
-              </Text>
+              <Text variant="headlineSmall">{t.ready.availableCount(displayedMovies.length)}</Text>
               <Text variant="bodyMedium" style={{ color: theme.colors.onSurfaceVariant }}>
-                de {allMovies.length} en tu watchlist · {new Date(lastUpdated).toLocaleDateString('es-ES')}
+                {t.ready.outOfTotal(
+                  allMovies.length,
+                  formatLocalizedDate(lastUpdated, language),
+                  regionLabel
+                )}
               </Text>
             </>
           ) : isLoading ? (
             <>
-              <Text variant="headlineSmall">Escaneando tu watchlist…</Text>
+              <Text variant="headlineSmall">{t.ready.scanningTitle}</Text>
               <Text variant="bodyMedium" style={{ color: theme.colors.onSurfaceVariant }}>
-                La primera vez puede tardar un poco.
+                {t.ready.scanningSubtitle}
               </Text>
             </>
           ) : (
             <>
-              <Text variant="headlineSmall">Sin datos todavía</Text>
+              <Text variant="headlineSmall">{t.ready.noDataTitle}</Text>
               <Text variant="bodyMedium" style={{ color: theme.colors.onSurfaceVariant }}>
-                Pulsa Actualizar para escanear tu watchlist.
+                {t.ready.noDataSubtitle} · {regionLabel}
               </Text>
             </>
           )}
@@ -172,7 +191,7 @@ export default function ReadyToWatch() {
             icon={showSearchBar ? 'close' : 'magnify'}
             mode="contained-tonal"
             selected={showSearchBar}
-            accessibilityLabel={showSearchBar ? 'Cerrar búsqueda' : 'Buscar película'}
+            accessibilityLabel={showSearchBar ? t.ready.closeSearchA11y : t.ready.openSearchA11y}
             onPress={handleToggleSearch}
             style={{ width: 44, height: 44, margin: 0 }}
           />
@@ -196,21 +215,21 @@ export default function ReadyToWatch() {
       {legacyMissing && (
         <NoticeCard
           icon="update"
-          text={`${legacyMissing.count} película(s) de un escaneo antiguo aún no tienen ${legacyMissing.label}. Pulsa Actualizar para completarlas.`}
+          text={t.ready.legacyMissingNotice(legacyMissing.count, legacyMissing.label)}
           tone="secondary"
         />
       )}
       {truncated && (
         <NoticeCard
           icon="content-cut"
-          text={`Tu watchlist es muy grande: solo se han analizado las primeras ${allMovies.length} películas.`}
+          text={t.ready.truncatedNotice(allMovies.length)}
           tone="secondary"
         />
       )}
       {isStale && !isLoading && (
         <NoticeCard
           icon="clock-alert-outline"
-          text={`Estos datos tienen más de ${STALE_AFTER_DAYS} días. Los catálogos cambian: pulsa Actualizar.`}
+          text={t.ready.staleNotice(STALE_AFTER_DAYS)}
           tone="tertiary"
         />
       )}
@@ -222,13 +241,16 @@ export default function ReadyToWatch() {
     activeFilterCount > 0 && readyMovies.length > 0 ? (
       <EmptyState
         icon="filter-off-outline"
-        title="Sin resultados"
-        body="Ninguna película disponible coincide con los filtros actuales."
-        actionLabel="Limpiar filtros"
+        title={t.ready.noFilterResultsTitle}
+        body={t.ready.noFilterResultsBody}
+        actionLabel={t.ready.clearFiltersAction}
         onAction={handleClearAllFilters}
       />
     ) : (
-      <EmptyState actionLabel="Revisar plataformas" onAction={() => router.push('/settings')} />
+      <EmptyState
+        actionLabel={t.ready.reviewPlatformsAction}
+        onAction={() => router.push('/settings')}
+      />
     )
   ) : null;
 
@@ -238,7 +260,7 @@ export default function ReadyToWatch() {
       {showSearchBar && (
         <View style={{ paddingHorizontal: Spacing.md, paddingTop: Spacing.sm, paddingBottom: Spacing.xs }}>
           <Searchbar
-            placeholder="Buscar por título o año…"
+            placeholder={t.ready.searchPlaceholder}
             value={query}
             onChangeText={setQuery}
             autoFocus
