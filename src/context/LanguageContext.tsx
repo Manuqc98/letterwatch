@@ -16,6 +16,7 @@ import {
   type TranslationDictionary,
 } from '../i18n/types';
 import { StorageService } from '../services/storage';
+import { logError } from '../utils/safeLog';
 
 interface LanguageContextValue {
   language: LanguageCode;
@@ -41,7 +42,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
       .then((stored) => {
         if (active && stored) setLanguageState(stored);
       })
-      .catch((e) => console.error('Error loading language:', e));
+      .catch((e) => logError('Error loading language:', e));
     return () => {
       active = false;
     };

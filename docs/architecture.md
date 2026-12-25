@@ -19,10 +19,12 @@
   * **Expo Vector Icons** (`@expo/vector-icons@^15.1.1`, glifos Material Community Icons)
   * **React Native Safe Area Context & Screens** (`react-native-safe-area-context`, `react-native-screens`)
 * **Red, Datos y Scraping:**
-  * **Axios** (`axios@^1.20.0`, cliente HTTP para llamadas a Letterboxd, TMDB y JustWatch con timeout y `AbortSignal`)
+  * **Axios** (`axios@^1.22.0`, cliente HTTP para llamadas a Letterboxd, TMDB y JustWatch con timeout, límite de tamaño/redirecciones y `AbortSignal`)
   * **Parser HTML ligero propio** en `src/services/letterboxd.ts` (extracción directa por atributos sin construir DOM completo)
-* **Almacenamiento Local:**
-  * **AsyncStorage** (`@react-native-async-storage/async-storage@2.2.0`, persistencia de credenciales de usuario, selección de plataformas y caché de películas)
+* **Almacenamiento Local y Seguridad:**
+  * **Expo SecureStore** (`expo-secure-store@~15.0.8`, cifrado nativo en Android Keystore / iOS Keychain con `WHEN_UNLOCKED_THIS_DEVICE_ONLY` para la API Key de TMDB, con migración automática desde AsyncStorage)
+  * **AsyncStorage** (`@react-native-async-storage/async-storage@2.2.0`, persistencia de usuario, preferencias de idioma/región/plataformas y caché validada de películas)
+  * **Hardening nativo Android** (`app.json`): `allowBackup: false` y bloqueo explícito de permisos no necesarios (`READ_EXTERNAL_STORAGE`, `WRITE_EXTERNAL_STORAGE`, `SYSTEM_ALERT_WINDOW`, `VIBRATE`)
 * **Build y Distribución:**
   * **GitHub Actions (Gradle):** [.github/workflows/build-android.yml](file:///home/manuqc98/reposPersonales/letterwatch/.github/workflows/build-android.yml) compila y publica automáticamente el APK de Android (`LetterWatch-<tag>.apk`) como artefacto y en GitHub Releases cuando se sube un tag `v*` sobre `main`.
   * **Expo Application Services (EAS Build)** (`eas.json`) y scripts locales `android:release` / `android:install` en `package.json`.
@@ -72,10 +74,12 @@ letterwatch/
 │   ├── services/               # Integraciones externas y almacenamiento
 │   │   ├── justwatch.ts        # Cliente GraphQL de JustWatch (incremental en News + Leaving)
 │   │   ├── letterboxd.ts       # Scraper HTML ligero de Letterboxd (streaming por página, timeout, retry)
-│   │   ├── storage.ts          # Abstracción AsyncStorage: espejos en memoria, epoch e invalidación
-│   │   └── tmdb.ts             # Cliente REST TMDB: w342, fallback ±1 año, /watch/providers ligero y retry 429
+│   │   ├── storage.ts          # Abstracción SecureStore (API Key cifrada) + AsyncStorage (caché validada, epoch)
+│   │   └── tmdb.ts             # Cliente REST TMDB: w342, fallback ±1 año, errores sanitizados sin fugas de clave
 │   └── utils/
-│       └── movieFilters.ts     # Lógica pura de filtrado combinable, ordenación y formateo del feed
+│       ├── movieFilters.ts     # Lógica pura de filtrado combinable, ordenación y formateo del feed
+│       ├── safeLog.ts          # Sanitización de errores/URLs sensibles y logging exclusivo de __DEV__
+│       └── validation.ts       # Validación de usuarios, slugs, URLs de TMDB, fechas ISO y sleep cancelable
 ├── AGENTS.md                   # Reglas e instrucciones para agentes de IA
 ├── app.json                    # Manifiesto de configuración de la app de Expo
 ├── eas.json                    # Configuración de compilaciones EAS (preview, production)

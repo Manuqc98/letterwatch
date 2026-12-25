@@ -91,3 +91,16 @@ Este documento registra las decisiones técnicas clave tomadas durante el desarr
   * Implementar un sistema i18n propio y fuertemente tipado (`src/i18n/types.ts`, `translations.ts`, `format.ts` y `LanguageContext.tsx`) sin dependencias nativas adicionales, cubriendo toda la UI, pluralización (incluidas las 3 formas eslavas en ruso), géneros TMDB, nombres de países y formateo de fechas/números/duraciones.
   * Parametrizar la región (`RegionCode`, 21 países europeos) en `StorageService`, `TMDBService`, `JustWatchService`, `CachedData` y `PLATFORMS` (incorporando los `provider_id` y `jwPackages` específicos por país, como `9`/`amp` para Amazon Prime Video en `GB`/`DE`/`AT`).
 * **Justificación:** TypeScript garantiza paridad completa de claves en compilación, elimina riesgos de enlaces nativos en Expo SDK 54, mantiene la app ligera y permite cambiar de país manteniendo el escaneo incremental rápido (reutilizando `tmdbId` y metadatos locales).
+
+---
+
+### ADR-010: Hardening de Seguridad (SecureStore, Sanitización de Logs, Validación y Permisos Mínimos)
+* **Estado:** Aceptado
+* **Contexto:** Una auditoría de seguridad identificó varios puntos de fuga y superficie de ataque: almacenamiento en texto plano de la API Key de TMDB en `AsyncStorage`, `android:allowBackup="true"` y permisos Android excesivos (`READ/WRITE_EXTERNAL_STORAGE`, `SYSTEM_ALERT_WINDOW`, `VIBRATE`) en prebuild, posible volcado de `config.params.api_key` en `console.error` mediante objetos `AxiosError`, falta de validación en usuarios/slugs/URLs de pósters/caché, esperas `Retry-After` sin cota ni cancelación, `RangeError` en entidades HTML fuera de rango, y permisos excesivos (`contents: write`) en el job de compilación de GitHub Actions.
+* **Decisión:**
+  * Migrar la API Key de TMDB a `expo-secure-store` (`WHEN_UNLOCKED_THIS_DEVICE_ONLY`) con migración automática y borrado del valor heredado en `AsyncStorage`, manteniendo solo la vista enmascarada en el estado React de Ajustes.
+  * Configurar `android.allowBackup: false` y `android.blockedPermissions` en `app.json` siguiendo el principio de mínimo privilegio.
+  * Centralizar el logging en `src/utils/safeLog.ts` (activo solo en `__DEV__` con redacción de credenciales) y sanear todo error saliente de `src/services/tmdb.ts` para impedir fugas de `api_key`.
+  * Validar entradas externas y cachés en `src/utils/validation.ts` (usuarios, slugs de deep links, rutas/URLs de pósters TMDB, fechas ISO, IDs enteros positivos, límites de tamaño/redirecciones y `Retry-After` acotado/cancelable).
+  * Separar en `.github/workflows/build-android.yml` el job de compilación (`contents: read`) del job de publicación de release (`contents: write`).
+* **Justificación:** Reduce drásticamente el riesgo de extracción de credenciales en reposo o por logs, previene inyecciones de rutas/deep links y DoS por respuestas malformadas, y aplica mínimo privilegio en Android y CI sin romper compatibilidad con usuarios existentes.

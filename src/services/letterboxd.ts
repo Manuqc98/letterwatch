@@ -1,4 +1,9 @@
 import axios from 'axios';
+import {
+  isValidFilmSlug,
+  isValidLetterboxdUsername,
+  sleepWithAbort,
+} from '../utils/validation';
 
 export interface WatchlistMovie {
   id: string; // slug de Letterboxd (p.ej. "kill-bill-vol-1")
@@ -36,6 +41,7 @@ export class LetterboxdError extends Error {
   }
 }
 
+const LETTERBOXD_ORIGIN = 'https://letterboxd.com';
 // Letterboxd muestra 28 películas por página → tope de 280.
 const MAX_PAGES = 10;
 // Páginas descargadas a la vez (tras la primera).
@@ -43,6 +49,10 @@ const PAGE_CONCURRENCY = 6;
 // OkHttp en Android no pone timeout por defecto: sin esto una conexión colgada
 // dejaría el escaneo bloqueado indefinidamente.
 const TIMEOUT_MS = 12000;
+const MAX_RETRY_AFTER_MS = 10000;
+const MAX_HTML_BYTES = 2 * 1024 * 1024;
+const MAX_REDIRECTS = 3;
+const MAX_TITLE_LENGTH = 300;
 
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
@@ -56,6 +66,9 @@ const NAMED_ENTITIES: Record<string, string> = {
   nbsp: ' ',
 };
 
+const SLUG_ATTR_RE = /\bdata-item-slug="([^"]*)"/i;
+const NAME_ATTR_RE = /\bdata-item-name="([^"]*)"/i;
+
 function decodeHtmlEntities(str: string): string {
   if (!str.includes('&')) return str;
   return str.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, entity: string) => {
@@ -63,11 +76,15 @@ function decodeHtmlEntities(str: string): string {
     if (lower in NAMED_ENTITIES) return NAMED_ENTITIES[lower];
     if (lower.startsWith('#x')) {
       const code = parseInt(lower.slice(2), 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : match;
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : match;
     }
     if (lower.startsWith('#')) {
       const code = parseInt(lower.slice(1), 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : match;
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : match;
     }
     return match;
   });
@@ -75,13 +92,13 @@ function decodeHtmlEntities(str: string): string {
 
 // El nombre viene como "Título (Año)"; el año puede faltar.
 function parseItemName(rawName: string): { title: string; year?: string } {
-  const match = rawName.match(/^(.*?)(?:\s+\((\d{4})\))?$/);
-  if (!match) return { title: rawName };
+  const capped = rawName.length > MAX_TITLE_LENGTH ? rawName.slice(0, MAX_TITLE_LENGTH) : rawName;
+  const match = capped.match(/^(.*?)(?:\s+\((\d{4})\))?$/);
+  if (!match) return { title: capped };
   return { title: match[1], year: match[2] || undefined };
 }
 
-function readAttr(tag: string, name: string): string | null {
-  const re = new RegExp(`\\b${name}="([^"]*)"`, 'i');
+function readAttr(tag: string, re: RegExp): string | null {
   const m = tag.match(re);
   return m ? decodeHtmlEntities(m[1]) : null;
 }
@@ -96,12 +113,14 @@ export function parseMoviesHtml(html: string): WatchlistMovie[] {
   while ((match = divRe.exec(html)) !== null) {
     const tag = match[0];
     if (!/\bclass="[^"]*\breact-component\b/i.test(tag)) continue;
-    const slug = readAttr(tag, 'data-item-slug');
-    const rawName = readAttr(tag, 'data-item-name');
-    if (slug && rawName && !seen.has(slug)) {
+    const slug = readAttr(tag, SLUG_ATTR_RE);
+    const rawName = readAttr(tag, NAME_ATTR_RE);
+    if (slug && isValidFilmSlug(slug) && rawName && !seen.has(slug)) {
       seen.add(slug);
       const { title, year } = parseItemName(rawName);
-      movies.push({ id: slug, title, year });
+      if (title.length > 0) {
+        movies.push({ id: slug, title, year });
+      }
     }
   }
   return movies;
@@ -128,24 +147,56 @@ function isAbortError(error: unknown): boolean {
   return axios.isCancel(error) || (error instanceof Error && error.name === 'CanceledError');
 }
 
+function parseRetryAfterMs(headerValue: unknown): number {
+  const seconds = Number(headerValue);
+  if (!Number.isFinite(seconds) || seconds <= 0) return 1000;
+  return Math.min(Math.round(seconds * 1000), MAX_RETRY_AFTER_MS);
+}
+
+function validateHtmlResponse(response: { data: unknown; request?: { responseURL?: unknown } }, page: number): string {
+  const responseURL = response.request?.responseURL;
+  if (
+    typeof responseURL === 'string' &&
+    responseURL.length > 0 &&
+    !responseURL.startsWith(`${LETTERBOXD_ORIGIN}/`)
+  ) {
+    throw new LetterboxdError('NETWORK', `Unexpected redirect reading watchlist page ${page}.`, { page });
+  }
+  if (typeof response.data !== 'string' || response.data.length > MAX_HTML_BYTES) {
+    throw new LetterboxdError('NETWORK', `Invalid HTML payload on watchlist page ${page}.`, { page });
+  }
+  return response.data;
+}
+
 async function fetchPageHtml(
   username: string,
   page: number,
   signal?: AbortSignal
 ): Promise<string> {
-  const url = `https://letterboxd.com/${encodeURIComponent(username)}/watchlist/page/${page}/`;
+  if (!isValidLetterboxdUsername(username)) {
+    throw new LetterboxdError('USER_NOT_FOUND', 'Invalid Letterboxd username.', { username });
+  }
+  if (!Number.isInteger(page) || page < 1 || page > MAX_PAGES) {
+    throw new LetterboxdError('NETWORK', `Invalid watchlist page ${page}.`, { page });
+  }
+
+  const url = `${LETTERBOXD_ORIGIN}/${encodeURIComponent(username)}/watchlist/page/${page}/`;
   const request = () =>
     axios.get<string>(url, {
       headers: { 'User-Agent': USER_AGENT },
       timeout: TIMEOUT_MS,
       signal,
+      responseType: 'text',
+      maxRedirects: MAX_REDIRECTS,
+      maxContentLength: MAX_HTML_BYTES,
+      maxBodyLength: MAX_HTML_BYTES,
     });
 
   try {
     const response = await request();
-    return response.data;
+    return validateHtmlResponse(response, page);
   } catch (error) {
-    if (isAbortError(error)) throw error;
+    if (isAbortError(error) || error instanceof LetterboxdError) throw error;
     if (axios.isAxiosError(error) && error.response?.status === 404) {
       throw new LetterboxdError(
         'USER_NOT_FOUND',
@@ -158,15 +209,13 @@ async function fetchPageHtml(
       axios.isAxiosError(error) &&
       (error.response?.status === 429 || error.code === 'ECONNABORTED');
     if (retryable && !signal?.aborted) {
-      const retryAfter = Number(error.response?.headers?.['retry-after']);
-      const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 1000;
-      await new Promise((resolve) => setTimeout(resolve, waitMs));
-      if (signal?.aborted) throw new axios.CanceledError('Aborted');
+      const waitMs = parseRetryAfterMs(error.response?.headers?.['retry-after']);
+      await sleepWithAbort(waitMs, signal);
       try {
         const response = await request();
-        return response.data;
+        return validateHtmlResponse(response, page);
       } catch (retryError) {
-        if (isAbortError(retryError)) throw retryError;
+        if (isAbortError(retryError) || retryError instanceof LetterboxdError) throw retryError;
       }
     }
     throw new LetterboxdError('NETWORK', `Could not read watchlist page ${page}.`, { page });

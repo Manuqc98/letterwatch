@@ -19,6 +19,8 @@ import { RegionPickerDialog } from '../src/components/RegionPickerDialog';
 import { useSnackbar } from '../src/components/SnackbarProvider';
 import { useLanguage } from '../src/context/LanguageContext';
 import { LANGUAGE_META, type LanguageCode } from '../src/i18n/types';
+import { logError } from '../src/utils/safeLog';
+import { isValidLetterboxdUsername } from '../src/utils/validation';
 
 type KeyErrorType = TmdbKeyCheckError | 'EMPTY';
 
@@ -63,7 +65,7 @@ export default function Onboarding() {
         }
         if (storedRegion && !regionTouched) setRegion(storedRegion);
       } catch (e) {
-        console.error('Error loading saved data:', e);
+        logError('Error loading saved data:', e);
       }
     }
     loadExisting();
@@ -83,7 +85,7 @@ export default function Onboarding() {
 
   const handleSelectLanguage = (next: LanguageCode) => {
     setLangDialogVisible(false);
-    setLanguage(next).catch((e) => console.error('Error saving language:', e));
+    setLanguage(next).catch((e) => logError('Error saving language:', e));
   };
 
   const handleSelectRegion = (next: RegionCode) => {
@@ -107,18 +109,18 @@ export default function Onboarding() {
   const handleSave = async () => {
     const trimmedUser = username.trim();
     const trimmedKey = apiKey.trim();
-    const userMissing = !trimmedUser;
+    const userInvalid = !isValidLetterboxdUsername(trimmedUser);
     const keyMissing = !trimmedKey;
     const platformMissing = !hasActivePlatformInRegion(platforms, region);
 
-    if (userMissing) setUserError(true);
+    if (userInvalid) setUserError(true);
     if (keyMissing) setKeyError('EMPTY');
     if (platformMissing) setPlatformError(true);
 
-    if (userMissing || keyMissing || platformMissing) {
+    if (userInvalid || keyMissing || platformMissing) {
       // Al primer campo con error. El de plataformas vive junto al botón:
       // si es el único, ya está a la vista y no se mueve el scroll.
-      if (userMissing) scrollToSection('user');
+      if (userInvalid) scrollToSection('user');
       else if (keyMissing) scrollToSection('key');
       return;
     }
@@ -136,11 +138,12 @@ export default function Onboarding() {
       try {
         await StorageService.saveSetup(trimmedUser, trimmedKey, platforms, region);
       } catch (e) {
-        console.error('Error saving setup:', e);
+        logError('Error saving setup:', e);
         showSnackbar(t.onboarding.saveError);
         return;
       }
 
+      setApiKey('');
       router.replace('/');
     } finally {
       setIsValidating(false);

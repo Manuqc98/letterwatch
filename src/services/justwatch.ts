@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { getJwPackagesForRegion } from '../constants/platforms';
 import { DEFAULT_REGION, type RegionCode } from '../constants/regions';
+import { isIsoDatePrefix, isPositiveSafeInteger } from '../utils/validation';
 
 // API GraphQL NO OFICIAL de JustWatch (la misma que usa su web, sin auth).
 // Puede cambiar o romperse sin aviso: el llamante debe capturar errores y
@@ -28,8 +29,11 @@ export interface LeavingSoonOptions {
   signal?: AbortSignal;
 }
 
-const ENDPOINT = 'https://apis.justwatch.com/graphql';
+const ENDPOINT_ORIGIN = 'https://apis.justwatch.com';
+const ENDPOINT = `${ENDPOINT_ORIGIN}/graphql`;
 const TIMEOUT_MS = 8000; // JW nunca debe bloquear un escaneo
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MAX_REQUEST_BYTES = 64 * 1024;
 const PAGE_SIZE = 100;
 const MAX_LEAVING_PAGES = 8; // tope duro ~800 títulos
 const NEW_LOOKBACK_DAYS = 14;
@@ -93,16 +97,33 @@ async function queryPage(
         filter: { packages, objectTypes: ['MOVIE'] },
       },
     },
-    { timeout: TIMEOUT_MS, signal, headers: { 'Content-Type': 'application/json' } }
+    {
+      timeout: TIMEOUT_MS,
+      signal,
+      headers: { 'Content-Type': 'application/json' },
+      maxRedirects: 0,
+      maxContentLength: MAX_RESPONSE_BYTES,
+      maxBodyLength: MAX_REQUEST_BYTES,
+    }
   );
 
+  const responseURL = response.request?.responseURL;
+  if (
+    typeof responseURL === 'string' &&
+    responseURL.length > 0 &&
+    !responseURL.startsWith(`${ENDPOINT_ORIGIN}/`)
+  ) {
+    throw new Error('JustWatch GraphQL: unexpected redirect');
+  }
+
   const data = response.data?.data?.newTitles;
-  if (!data) {
+  if (!data || typeof data !== 'object') {
     throw new Error('JustWatch GraphQL: empty response');
   }
 
   const entries: PageResult['entries'] = [];
-  for (const edge of data.edges ?? []) {
+  const edges = Array.isArray(data.edges) ? data.edges : [];
+  for (const edge of edges) {
     const offer = edge?.newOffer;
     const rawTmdbId = edge?.node?.content?.externalIds?.tmdbId;
     // Cinturón y tirantes además de objectTypes MOVIE: las series llegan
@@ -110,19 +131,19 @@ async function queryPage(
     if (!offer || rawTmdbId == null || String(rawTmdbId).includes(':')) continue;
     const tmdbId = Number(rawTmdbId);
     const providerId = offer.package?.packageId;
-    if (!Number.isInteger(tmdbId) || tmdbId <= 0 || typeof providerId !== 'number') continue;
+    if (!isPositiveSafeInteger(tmdbId) || !isPositiveSafeInteger(providerId)) continue;
     entries.push({
       tmdbId,
       providerId,
-      availableTo: offer.availableTo ?? null,
-      availableFrom: offer.availableFromTime ?? null,
+      availableTo: isIsoDatePrefix(offer.availableTo) ? offer.availableTo : null,
+      availableFrom: isIsoDatePrefix(offer.availableFromTime) ? offer.availableFromTime : null,
     });
   }
 
   return {
     entries,
-    hasNextPage: !!data.pageInfo?.hasNextPage,
-    endCursor: data.pageInfo?.endCursor ?? null,
+    hasNextPage: data.pageInfo?.hasNextPage === true,
+    endCursor: typeof data.pageInfo?.endCursor === 'string' ? data.pageInfo.endCursor : null,
   };
 }
 
@@ -196,7 +217,7 @@ export const JustWatchService = {
     const byKey = new Map<string, JustWatchEntry>();
     if (existing && daysToFetch < NEW_LOOKBACK_DAYS) {
       for (const prev of existing) {
-        if (prev.date.slice(0, 10) < cutoff) continue;
+        if (!isIsoDatePrefix(prev.date) || prev.date.slice(0, 10) < cutoff) continue;
         byKey.set(`${prev.tmdbId}:${prev.providerId}`, prev);
       }
     }

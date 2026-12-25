@@ -18,6 +18,7 @@ import { PlatformKey, DEFAULT_PLATFORMS, matchPlatforms } from '../constants/pla
 import { DEFAULT_REGION, type RegionCode } from '../constants/regions';
 import { formatDayMonth } from '../i18n/format';
 import { DEFAULT_LANGUAGE, type LanguageCode } from '../i18n/types';
+import { logError } from '../utils/safeLog';
 import { useLanguage } from './LanguageContext';
 
 export type VisibleMovie = CachedMovie & { matched: PlatformKey[] };
@@ -242,7 +243,7 @@ export function WatchlistProvider({ children }: { children: ReactNode }) {
             applyCache(cache, username, storedRegion);
           }
         } catch (e) {
-          console.error('Error loading saved data:', e);
+          logError('Error loading saved data:', e);
           // Un fallo transitorio de lectura no expulsa al onboarding a un
           // usuario ya configurado: solo se resuelve a false el primer load.
           if (active) setConfigured((prev) => prev ?? false);
@@ -322,7 +323,7 @@ export function WatchlistProvider({ children }: { children: ReactNode }) {
             existing: prevJwNews,
             signal: abortController.signal,
           }).catch((e) => {
-            if (!isAbortError(e)) console.error('JustWatch news unavailable:', e);
+            if (!isAbortError(e)) logError('JustWatch news unavailable:', e);
             return null;
           });
       const jwLeavingPromise = jwIsFresh
@@ -332,7 +333,7 @@ export function WatchlistProvider({ children }: { children: ReactNode }) {
             language: jwLanguage,
             signal: abortController.signal,
           }).catch((e) => {
-            if (!isAbortError(e)) console.error('JustWatch leaving unavailable:', e);
+            if (!isAbortError(e)) logError('JustWatch leaving unavailable:', e);
             return null;
           });
       const jwAllPromise = Promise.all([jwNewsPromise, jwLeavingPromise]).then((res) => {
@@ -605,7 +606,7 @@ export function WatchlistProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       // Abortado a mitad (p. ej. un 401): la vista vuelve a lo persistido
       // en vez de quedarse con la lista intermedia del escaneo.
-      await resyncFromStorage().catch((e) => console.error('Error resyncing view:', e));
+      await resyncFromStorage().catch((e) => logError('Error resyncing view:', e));
       // Los errores de un escaneo invalidado son del usuario/región anterior.
       if (invalidated() || isAbortError(error)) return;
       const dict = tRef.current;
@@ -648,7 +649,7 @@ export function WatchlistProvider({ children }: { children: ReactNode }) {
           ],
         });
       } else {
-        console.error(error);
+        logError('Unexpected error during scan:', error);
         setDialog({
           icon: 'alert-circle-outline',
           title: dict.scan.unexpectedErrorTitle,

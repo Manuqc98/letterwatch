@@ -1,9 +1,17 @@
 import axios from 'axios';
 import type { RegionCode } from '../constants/regions';
 import { LANGUAGE_META } from '../i18n/types';
+import { logError, toSanitizedError } from '../utils/safeLog';
+import {
+  isPositiveSafeInteger,
+  isSafeTmdbPosterPath,
+  isValidTmdbApiKeyFormat,
+  sleepWithAbort,
+} from '../utils/validation';
 import { StorageService } from './storage';
 
-const BASE_URL = 'https://api.themoviedb.org/3';
+const BASE_ORIGIN = 'https://api.themoviedb.org';
+const BASE_URL = `${BASE_ORIGIN}/3`;
 // w342 cubre con holgura tarjetas de ~105-120dp en pantallas 3x y ahorra ~50%
 // de ancho de banda y RAM de decodificación respecto a w500.
 const POSTER_BASE_URL = 'https://image.tmdb.org/t/p/w342';
@@ -12,6 +20,9 @@ const POSTER_BASE_URL = 'https://image.tmdb.org/t/p/w342';
 // fallo más: la película conserva su dato anterior.
 const TIMEOUT_MS = 10000;
 const VALIDATE_TIMEOUT_MS = 6000;
+const MAX_RETRY_AFTER_MS = 10000;
+const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_VALIDATE_RESPONSE_BYTES = 64 * 1024;
 
 // Errores que invalidan el escaneo entero, no solo una película: el llamante
 // los distingue de un fallo puntual de red sin conocer los códigos HTTP.
@@ -26,8 +37,31 @@ export class TmdbError extends Error {
   }
 }
 
-// La clave vive solo en StorageService (con espejo en memoria): leerla en
-// cada petición sigue cualquier cambio hecho en Ajustes sin sincronizar nada.
+// Error interno para propagar Retry-After acotado sin filtrar el AxiosError
+// (que contiene config.params.api_key).
+class TmdbRateLimitError extends Error {
+  retryAfterMs: number;
+  constructor(retryAfterMs: number) {
+    super('TMDB rate limit exceeded.');
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+function assertTmdbOrigin(response: { request?: { responseURL?: unknown } }): void {
+  const responseURL = response.request?.responseURL;
+  if (typeof responseURL === 'string' && responseURL.length > 0 && !responseURL.startsWith(`${BASE_ORIGIN}/`)) {
+    throw new Error('Unexpected redirect from TMDB endpoint.');
+  }
+}
+
+function parseRetryAfterMs(headerValue: unknown, fallbackMs: number): number {
+  const seconds = Number(headerValue);
+  if (!Number.isFinite(seconds) || seconds <= 0) return fallbackMs;
+  return Math.min(Math.round(seconds * 1000), MAX_RETRY_AFTER_MS);
+}
+
+// La clave vive solo en StorageService (cifrada en SecureStore + espejo en memoria):
+// leerla en cada petición sigue cualquier cambio hecho en Ajustes sin sincronizar nada.
 async function requireApiKey(): Promise<string> {
   const key = await StorageService.getTmdbApiKey();
   if (!key) throw new TmdbError('NOT_CONFIGURED', 'TMDB API key not configured.');
@@ -40,14 +74,33 @@ async function resolveTmdbLanguage(explicit?: string): Promise<string> {
   return LANGUAGE_META[lang].tmdbLanguage;
 }
 
+// Nunca deja escapar un AxiosError crudo fuera de este módulo: los objetos
+// AxiosError incluyen config.params.api_key y podrían filtrarse en logs.
 async function tmdbGet(url: string, params: Record<string, unknown>, signal?: AbortSignal) {
   try {
-    return await axios.get(url, { params, timeout: TIMEOUT_MS, signal });
+    const response = await axios.get(url, {
+      params,
+      timeout: TIMEOUT_MS,
+      signal,
+      maxRedirects: 0,
+      maxContentLength: MAX_RESPONSE_BYTES,
+      maxBodyLength: MAX_RESPONSE_BYTES,
+    });
+    assertTmdbOrigin(response);
+    return response;
   } catch (error) {
-    if (axios.isAxiosError(error) && error.response?.status === 401) {
-      throw new TmdbError('INVALID_KEY', 'TMDB rejected the API key.');
+    if (axios.isCancel(error) || signal?.aborted) {
+      throw new axios.CanceledError('Aborted');
     }
-    throw error;
+    if (axios.isAxiosError(error)) {
+      if (error.response?.status === 401) {
+        throw new TmdbError('INVALID_KEY', 'TMDB rejected the API key.');
+      }
+      if (error.response?.status === 429) {
+        throw new TmdbRateLimitError(parseRetryAfterMs(error.response.headers?.['retry-after'], 1100));
+      }
+    }
+    throw toSanitizedError(error, 'TMDB request failed');
   }
 }
 
@@ -57,20 +110,24 @@ async function isValidKey(apiKey: string): Promise<boolean> {
     const response = await axios.get(`${BASE_URL}/authentication`, {
       params: { api_key: apiKey },
       timeout: VALIDATE_TIMEOUT_MS,
+      maxRedirects: 0,
+      maxContentLength: MAX_VALIDATE_RESPONSE_BYTES,
+      maxBodyLength: MAX_VALIDATE_RESPONSE_BYTES,
     });
+    assertTmdbOrigin(response);
     return response.data?.success === true;
   } catch (error) {
     if (axios.isAxiosError(error) && error.response?.status === 401) {
       return false;
     }
-    throw error;
+    throw toSanitizedError(error, 'TMDB authentication check failed');
   }
 }
 
 interface TmdbProvider {
   provider_id: number;
-  provider_name: string;
-  logo_path: string;
+  provider_name?: string;
+  logo_path?: string;
 }
 
 interface TmdbSearchResult {
@@ -86,19 +143,16 @@ export interface MovieStatus {
   runtime: number | null; // duración en minutos (null si TMDB devuelve 0 o falta)
 }
 
-// Reintento único ante rate-limit (429), respetando Retry-After si viene.
+// Reintento único ante rate-limit (429), respetando Retry-After acotado y cancelable.
 // Vive en el servicio: si el 2º intento también falla, el error se propaga
-// y el llamante conserva el dato anterior de esa película.
+// (ya sanitizado, sin api_key) y el llamante conserva el dato anterior de esa película.
 async function getWithRetry(url: string, params: Record<string, unknown>, signal?: AbortSignal) {
   try {
     return await tmdbGet(url, params, signal);
   } catch (error) {
     if (axios.isCancel(error) || signal?.aborted) throw error;
-    if (axios.isAxiosError(error) && error.response?.status === 429) {
-      const retryAfter = Number(error.response.headers?.['retry-after']);
-      const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 1100;
-      await new Promise((resolve) => setTimeout(resolve, waitMs));
-      if (signal?.aborted) throw new axios.CanceledError('Aborted');
+    if (error instanceof TmdbRateLimitError) {
+      await sleepWithAbort(error.retryAfterMs, signal);
       return tmdbGet(url, params, signal);
     }
     throw error;
@@ -117,11 +171,15 @@ export const TMDBService = {
     if (apiKey.startsWith('eyJ') && apiKey.split('.').length === 3) {
       return 'V4_TOKEN';
     }
+    // Evita enviar claves con caracteres de control, espacios o longitudes inválidas.
+    if (!isValidTmdbApiKeyFormat(apiKey)) {
+      return 'INVALID_KEY';
+    }
     try {
       const valid = await isValidKey(apiKey);
       return valid ? null : 'INVALID_KEY';
     } catch (e) {
-      console.error('Error validating TMDB key:', e);
+      logError('Error validating TMDB key:', e);
       return 'NETWORK';
     }
   },
@@ -151,8 +209,8 @@ export const TMDBService = {
       signal
     );
 
-    const exactId: number | undefined = response.data.results?.[0]?.id;
-    if (exactId != null) return exactId;
+    const exactId = response.data?.results?.[0]?.id;
+    if (isPositiveSafeInteger(exactId)) return exactId;
     if (!year) return null;
 
     const targetYear = parseInt(year, 10);
@@ -167,12 +225,15 @@ export const TMDBService = {
       },
       signal
     );
-    const results: TmdbSearchResult[] = fallback.data.results ?? [];
+    const results: TmdbSearchResult[] = Array.isArray(fallback.data?.results)
+      ? fallback.data.results
+      : [];
     const fuzzy = results.find((r) => {
-      const y = r.release_date ? parseInt(r.release_date.slice(0, 4), 10) : NaN;
+      if (!isPositiveSafeInteger(r?.id)) return false;
+      const y = typeof r.release_date === 'string' ? parseInt(r.release_date.slice(0, 4), 10) : NaN;
       return !Number.isNaN(y) && Math.abs(y - targetYear) <= 1;
     });
-    return fuzzy?.id ?? null;
+    return fuzzy && isPositiveSafeInteger(fuzzy.id) ? fuzzy.id : null;
   },
 
   // Estado completo en UNA petición: providers flatrate de la región elegida,
@@ -183,6 +244,9 @@ export const TMDBService = {
     signal?: AbortSignal,
     tmdbLanguage?: string
   ): Promise<MovieStatus> {
+    if (!isPositiveSafeInteger(tmdbId)) {
+      throw new Error('Invalid TMDB movie ID.');
+    }
     const [apiKey, language] = await Promise.all([
       requireApiKey(),
       resolveTmdbLanguage(tmdbLanguage),
@@ -197,16 +261,37 @@ export const TMDBService = {
       signal
     );
 
-    const data = response.data;
-    const flatrate: TmdbProvider[] = data['watch/providers']?.results?.[region]?.flatrate ?? [];
-    const hasVotes = typeof data.vote_average === 'number' && data.vote_count > 0;
-    const runtime = typeof data.runtime === 'number' && data.runtime > 0 ? data.runtime : null;
+    const data = response.data ?? {};
+    const rawFlatrate: unknown[] = Array.isArray(data['watch/providers']?.results?.[region]?.flatrate)
+      ? data['watch/providers'].results[region].flatrate
+      : [];
+    const flatrateProviderIds = rawFlatrate
+      .map((provider) => (provider as TmdbProvider)?.provider_id)
+      .filter((id): id is number => isPositiveSafeInteger(id));
+
+    const hasVotes =
+      typeof data.vote_average === 'number' &&
+      Number.isFinite(data.vote_average) &&
+      typeof data.vote_count === 'number' &&
+      data.vote_count > 0;
+    const runtime =
+      typeof data.runtime === 'number' && Number.isFinite(data.runtime) && data.runtime > 0
+        ? data.runtime
+        : null;
+    const posterUrl = isSafeTmdbPosterPath(data.poster_path)
+      ? `${POSTER_BASE_URL}${data.poster_path}`
+      : null;
+    const genreIds = Array.isArray(data.genres)
+      ? data.genres
+          .map((genre: { id?: unknown }) => genre?.id)
+          .filter((id: unknown): id is number => isPositiveSafeInteger(id))
+      : [];
 
     return {
-      flatrateProviderIds: flatrate.map((provider) => provider.provider_id),
+      flatrateProviderIds,
       voteAverage: hasVotes ? data.vote_average : null,
-      posterUrl: data.poster_path ? `${POSTER_BASE_URL}${data.poster_path}` : null,
-      genreIds: (data.genres ?? []).map((genre: { id: number }) => genre.id),
+      posterUrl,
+      genreIds,
       runtime,
     };
   },
@@ -219,6 +304,9 @@ export const TMDBService = {
     region: RegionCode,
     signal?: AbortSignal
   ): Promise<number[]> {
+    if (!isPositiveSafeInteger(tmdbId)) {
+      throw new Error('Invalid TMDB movie ID.');
+    }
     const response = await getWithRetry(
       `${BASE_URL}/movie/${tmdbId}/watch/providers`,
       {
@@ -227,7 +315,11 @@ export const TMDBService = {
       signal
     );
 
-    const flatrate: TmdbProvider[] = response.data?.results?.[region]?.flatrate ?? [];
-    return flatrate.map((provider) => provider.provider_id);
+    const rawFlatrate: unknown[] = Array.isArray(response.data?.results?.[region]?.flatrate)
+      ? response.data.results[region].flatrate
+      : [];
+    return rawFlatrate
+      .map((provider) => (provider as TmdbProvider)?.provider_id)
+      .filter((id): id is number => isPositiveSafeInteger(id));
   },
 };

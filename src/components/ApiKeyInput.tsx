@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { Button, HelperText, TextInput } from 'react-native-paper';
 import { openURL } from 'expo-linking';
 import { Radius } from '../constants/theme';
+import { logError } from '../utils/safeLog';
 
 const TMDB_API_SETTINGS_URL = 'https://www.themoviedb.org/settings/api';
 
@@ -27,7 +28,7 @@ export function ApiKeyInput({ label, placeholder, value, onChangeText, errorMsg,
     try {
       await openURL(TMDB_API_SETTINGS_URL);
     } catch (e) {
-      console.error('No se pudo abrir el enlace de TMDB:', e);
+      logError('Could not open TMDB API settings URL:', e);
     }
   };
 
@@ -42,6 +43,10 @@ export function ApiKeyInput({ label, placeholder, value, onChangeText, errorMsg,
         secureTextEntry={!visible}
         autoCapitalize="none"
         autoCorrect={false}
+        autoComplete="off"
+        importantForAutofill="no"
+        textContentType="none"
+        spellCheck={false}
         error={!!errorMsg}
         left={<TextInput.Icon icon="key-variant" />}
         right={<TextInput.Icon icon={visible ? 'eye-off' : 'eye'} onPress={() => setVisible(!visible)} />}

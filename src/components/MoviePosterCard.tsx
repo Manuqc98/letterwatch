@@ -8,17 +8,21 @@ import { useLanguage } from '../context/LanguageContext';
 import { PLATFORMS, TMDB_LOGO_BASE } from '../constants/platforms';
 import { Radius } from '../constants/theme';
 import { formatDecimal } from '../i18n/format';
+import { logError } from '../utils/safeLog';
+import { isSafeTmdbPosterUrl, isValidFilmSlug } from '../utils/validation';
 
 // Abre la ficha de la película: la app de Letterboxd si está instalada
 // (esquema letterboxd://), y si el sistema lo rechaza, la web.
 async function openInLetterboxd(slug: string) {
+  if (!isValidFilmSlug(slug)) return;
+  const safeSlug = encodeURIComponent(slug);
   try {
-    await openURL(`letterboxd://film/${slug}`);
+    await openURL(`letterboxd://film/${safeSlug}`);
   } catch {
     try {
-      await openURL(`https://letterboxd.com/film/${slug}/`);
+      await openURL(`https://letterboxd.com/film/${safeSlug}/`);
     } catch (e) {
-      console.error('Could not open Letterboxd:', e);
+      logError('Could not open Letterboxd:', e);
     }
   }
 }
@@ -76,7 +80,7 @@ export const MoviePosterCard = memo(function MoviePosterCard({
       <View>
       <View>
         <Image
-          source={movie.posterUrl ?? undefined}
+          source={isSafeTmdbPosterUrl(movie.posterUrl) ? movie.posterUrl : undefined}
           style={{
             width,
             height: Math.round(width * 1.5),

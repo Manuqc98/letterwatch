@@ -29,11 +29,13 @@ import { RegionPickerDialog } from '../src/components/RegionPickerDialog';
 import { useSnackbar } from '../src/components/SnackbarProvider';
 import { useLanguage } from '../src/context/LanguageContext';
 import { LANGUAGE_META, type LanguageCode } from '../src/i18n/types';
+import { logError } from '../src/utils/safeLog';
+import { isValidLetterboxdUsername } from '../src/utils/validation';
 
 type KeyErrorType = TmdbKeyCheckError | 'EMPTY' | 'SAVE_FAILED';
 
-function maskApiKey(key: string, notConfiguredLabel: string): string {
-  if (!key) return notConfiguredLabel;
+function maskApiKey(key: string | null): string | null {
+  if (!key) return null;
   if (key.length <= 8) return '••••••••';
   return `••••••••••••${key.slice(-4)}`;
 }
@@ -46,10 +48,11 @@ export default function Settings() {
   const tRef = useRef(t);
   tRef.current = t;
   const [username, setUsername] = useState('');
-  const [apiKey, setApiKey] = useState('');
+  // Solo se guarda la vista enmascarada en estado React, nunca la clave en claro.
+  const [maskedApiKey, setMaskedApiKey] = useState<string | null>(null);
   const [region, setRegion] = useState<RegionCode>(DEFAULT_REGION);
   const [platforms, setPlatforms] = useState<Record<PlatformKey, boolean>>(DEFAULT_PLATFORMS);
-  // Hasta cargar, username/apiKey/region valen defaults y las comparaciones de "no ha
+  // Hasta cargar, username/maskedApiKey/region valen defaults y las comparaciones de "no ha
   // cambiado" de los diálogos no son fiables: las filas no se pueden tocar.
   const [loaded, setLoaded] = useState(false);
 
@@ -83,11 +86,11 @@ export default function Settings() {
         ]);
         if (storedUser) setUsername(storedUser);
         if (storedPlatforms) setPlatforms(storedPlatforms);
-        if (storedKey) setApiKey(storedKey);
+        setMaskedApiKey(maskApiKey(storedKey));
         setRegion(storedRegion);
         setLoaded(true);
       } catch (e) {
-        console.error('Error loading settings:', e);
+        logError('Error loading settings:', e);
         showSnackbar(tRef.current.settings.loadError);
       }
     }
@@ -108,7 +111,7 @@ export default function Settings() {
     }
     setPlatforms(next);
     StorageService.setPlatforms(next).catch((e) => {
-      console.error('Error saving platforms:', e);
+      logError('Error saving platforms:', e);
       showSnackbar(t.settings.platformsSaveError);
     });
   };
@@ -117,7 +120,7 @@ export default function Settings() {
     setLanguageDialogVisible(false);
     if (next === language) return;
     setLanguage(next).catch((e) => {
-      console.error('Error saving language:', e);
+      logError('Error saving language:', e);
       showSnackbar(t.settings.platformsSaveError);
     });
   };
@@ -137,7 +140,7 @@ export default function Settings() {
           : t.settings.regionUpdatedNeedPlatform(countryName)
       );
     } catch (e) {
-      console.error('Error saving region:', e);
+      logError('Error saving region:', e);
       showSnackbar(t.settings.platformsSaveError);
     }
   };
@@ -151,7 +154,7 @@ export default function Settings() {
   const handleSaveUser = async () => {
     if (isSavingUser) return;
     const trimmed = newUsername.trim();
-    if (!trimmed) {
+    if (!isValidLetterboxdUsername(trimmed)) {
       setUserError(true);
       return;
     }
@@ -172,7 +175,7 @@ export default function Settings() {
       setEditUserVisible(false);
       showSnackbar(t.settings.editUserSaved);
     } catch (e) {
-      console.error('Error saving user:', e);
+      logError('Error saving user:', e);
       showSnackbar(t.settings.editUserSaveError);
     } finally {
       setIsSavingUser(false);
@@ -183,6 +186,13 @@ export default function Settings() {
     setNewKey('');
     setKeyError(null);
     setEditKeyVisible(true);
+  };
+
+  const handleCloseEditKey = () => {
+    if (isValidatingKey) return;
+    setEditKeyVisible(false);
+    setNewKey('');
+    setKeyError(null);
   };
 
   const keyErrorMsg =
@@ -205,14 +215,16 @@ export default function Settings() {
       return;
     }
 
-    if (trimmed === apiKey) {
-      setEditKeyVisible(false);
-      return;
-    }
-
     setIsValidatingKey(true);
     setKeyError(null);
     try {
+      const currentKey = await StorageService.getTmdbApiKey().catch(() => null);
+      if (trimmed === currentKey) {
+        setEditKeyVisible(false);
+        setNewKey('');
+        return;
+      }
+
       const keyProblem = await TMDBService.checkKey(trimmed);
       if (keyProblem) {
         setKeyError(keyProblem);
@@ -222,12 +234,13 @@ export default function Settings() {
       try {
         await StorageService.setTmdbApiKey(trimmed);
       } catch (e) {
-        console.error('Error saving TMDB key:', e);
+        logError('Error saving TMDB key:', e);
         setKeyError('SAVE_FAILED');
         return;
       }
-      setApiKey(trimmed);
+      setMaskedApiKey(maskApiKey(trimmed));
       setEditKeyVisible(false);
+      setNewKey('');
       showSnackbar(t.settings.editKeySaved);
     } finally {
       setIsValidatingKey(false);
@@ -238,10 +251,13 @@ export default function Settings() {
     try {
       await StorageService.clearAll();
     } catch (e) {
-      console.error('Error clearing data:', e);
+      logError('Error clearing data:', e);
       showSnackbar(t.settings.resetError);
       return;
     }
+    setUsername('');
+    setMaskedApiKey(null);
+    setNewKey('');
     // dismissAll vacía el stack hasta la raíz antes de reemplazarla:
     // así el back de Android no puede volver a una pantalla con datos borrados.
     router.dismissAll();
@@ -274,7 +290,7 @@ export default function Settings() {
         />
         <Divider />
         <List.Item
-          title={loaded ? maskApiKey(apiKey, t.common.notConfigured) : t.common.loading}
+          title={loaded ? maskedApiKey ?? t.common.notConfigured : t.common.loading}
           description={t.settings.keyDescription}
           left={(props) => <List.Icon {...props} icon="key-variant" />}
           right={(props) => <List.Icon {...props} icon="pencil-outline" />}
@@ -376,7 +392,7 @@ export default function Settings() {
         </Dialog>
 
         {/* 2. Diálogo de modificación de API Key */}
-        <Dialog visible={editKeyVisible} onDismiss={() => !isValidatingKey && setEditKeyVisible(false)}>
+        <Dialog visible={editKeyVisible} onDismiss={handleCloseEditKey}>
           <Dialog.Icon icon="key-alert-outline" />
           <Dialog.Title style={{ textAlign: 'center' }}>{t.settings.editKeyTitle}</Dialog.Title>
           <Dialog.Content>
@@ -397,7 +413,7 @@ export default function Settings() {
             />
           </Dialog.Content>
           <Dialog.Actions>
-            <Button disabled={isValidatingKey} onPress={() => setEditKeyVisible(false)}>
+            <Button disabled={isValidatingKey} onPress={handleCloseEditKey}>
               {t.common.cancel}
             </Button>
             <Button loading={isValidatingKey} disabled={isValidatingKey} onPress={handleSaveKey}>

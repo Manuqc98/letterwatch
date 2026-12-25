@@ -10,7 +10,7 @@ Cuando el usuario inicia la aplicación:
 1. [app/_layout.tsx](file:///home/manuqc98/reposPersonales/letterwatch/app/_layout.tsx) inicializa el tema M3, el `ThemeProvider` de React Navigation y el `SnackbarProvider`.
 2. Se monta la ruta raíz `(tabs)`, ejecutando [app/(tabs)/_layout.tsx](file:///home/manuqc98/reposPersonales/letterwatch/app/(tabs)/_layout.tsx).
 3. `GuardedTabs` evalúa el valor `configured` provisto por [WatchlistContext.tsx](file:///home/manuqc98/reposPersonales/letterwatch/src/context/WatchlistContext.tsx):
-   * `configured === null`: Se muestra un `ActivityIndicator` a pantalla completa mientras se leen las claves `@letterwatch_username`, `@letterwatch_platforms` y `@letterwatch_tmdb_api_key` desde [StorageService](file:///home/manuqc98/reposPersonales/letterwatch/src/services/storage.ts).
+   * `configured === null`: Se muestra un `ActivityIndicator` a pantalla completa mientras se leen `@letterwatch_username`, `@letterwatch_platforms` (AsyncStorage) y la API Key de TMDB cifrada en `SecureStore` (con migración automática desde `@letterwatch_tmdb_api_key` en AsyncStorage) mediante [StorageService](file:///home/manuqc98/reposPersonales/letterwatch/src/services/storage.ts).
    * `configured === false`: No hay usuario, plataformas o clave de TMDB guardadas. Se dispara `<Redirect href="/onboarding" />`.
    * `configured === true`: El usuario y servicios están configurados. Se renderiza el `Tabs` con las tres vistas principales (`news`, `watchout`, `index`).
 
@@ -119,8 +119,9 @@ Para garantizar una experiencia fluida sin latencia de red, **el filtrado por pl
 
 Implementado en [src/components/MoviePosterCard.tsx](file:///home/manuqc98/reposPersonales/letterwatch/src/components/MoviePosterCard.tsx):
 * Al pulsar sobre una tarjeta de película en cualquiera de las tres cuadrículas:
-  1. Intenta abrir el esquema nativo de la app de Letterboxd: `letterboxd://film/${slug}` mediante `expo-linking`.
-  2. Si la app nativa no está instalada o el sistema rechaza el esquema, se captura la excepción e intenta abrir en el navegador web la URL pública `https://letterboxd.com/film/${slug}/`.
+  1. Valida el `slug` con `isValidFilmSlug` (defensa en profundidad frente a inyección de rutas o caché alterada) y lo codifica con `encodeURIComponent`.
+  2. Intenta abrir el esquema nativo de la app de Letterboxd: `letterboxd://film/${safeSlug}` mediante `expo-linking`.
+  3. Si la app nativa no está instalada o el sistema rechaza el esquema, se captura la excepción e intenta abrir en el navegador web la URL pública `https://letterboxd.com/film/${safeSlug}/`.
 
 ---
 
